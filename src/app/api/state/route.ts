@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   getBakeryState,
+  getStorageBackend,
   resetBakeryState,
   resolveApprovalRequest,
 } from "@/lib/bakeryStore";
@@ -9,9 +10,10 @@ export async function GET() {
   const start = performance.now();
   try {
     const state = await getBakeryState();
+    const storageBackend = getStorageBackend();
     const latency_ms = Math.max(1, Math.round(performance.now() - start));
     return NextResponse.json(
-      { ok: true, latency_ms, state },
+      { ok: true, latency_ms, storageBackend, state },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {
@@ -31,9 +33,10 @@ export async function POST(request: Request) {
 
     if (body.action === "reset") {
       const state = await resetBakeryState();
+      const storageBackend = getStorageBackend();
       const latency_ms = Math.max(1, Math.round(performance.now() - start));
       return NextResponse.json(
-        { ok: true, action: "reset", latency_ms, state },
+        { ok: true, action: "reset", latency_ms, storageBackend, state },
         { headers: { "Cache-Control": "no-store" } }
       );
     }
@@ -44,12 +47,14 @@ export async function POST(request: Request) {
       (body.decision === "approved" || body.decision === "rejected")
     ) {
       const result = await resolveApprovalRequest(body.request_id, body.decision);
+      const storageBackend = getStorageBackend();
       const latency_ms = Math.max(1, Math.round(performance.now() - start));
       return NextResponse.json(
         {
           ok: true,
           action: "resolve_approval",
           latency_ms,
+          storageBackend,
           result: { request: result.request, entry: result.entry },
           state: result.state,
         },

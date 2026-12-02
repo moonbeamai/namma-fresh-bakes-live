@@ -24,6 +24,7 @@ import type {
   PendingReadback,
   PromptCardType,
   RegisterTab,
+  StorageBackend,
   UndoRecord,
   UserRole,
 } from "@/types/bakery";
@@ -32,6 +33,7 @@ interface ToolApiResponse<T = Record<string, unknown>> {
   ok: boolean;
   tool?: string;
   latency_ms?: number;
+  storageBackend?: StorageBackend;
   result?: T;
   state?: BakeryDatabase;
   error?: string;
@@ -52,6 +54,9 @@ function makeFeedId(): string {
 
 export function BakeryDashboard() {
   const [db, setDb] = useState<BakeryDatabase | null>(null);
+  const [storageBackend, setStorageBackend] = useState<StorageBackend | null>(
+    null
+  );
   const [role, setRole] = useState<UserRole>("Dispatch Staff");
   const [connectionState, setConnectionState] =
     useState<LiveConnectionState>("idle");
@@ -111,6 +116,9 @@ export function BakeryDashboard() {
       if (data.ok && data.state) {
         setDb(data.state);
       }
+      if (data.storageBackend) {
+        setStorageBackend(data.storageBackend);
+      }
     } catch {
       // Ignore transient refresh failure
     }
@@ -124,6 +132,9 @@ export function BakeryDashboard() {
         if (cancelled) return;
         if (data.ok && data.state) {
           setDb(data.state);
+          if (data.storageBackend) {
+            setStorageBackend(data.storageBackend);
+          }
           if (typeof data.latency_ms === "number") {
             setLatencyMs(data.latency_ms);
           }
@@ -459,6 +470,9 @@ export function BakeryDashboard() {
       const data = (await res.json()) as ToolApiResponse;
       if (data.ok && data.state) {
         setDb(data.state);
+        if (data.storageBackend) {
+          setStorageBackend(data.storageBackend);
+        }
         setPendingReadback(null);
         setBargeInActive(false);
         setTurnCount(0);
@@ -1154,6 +1168,7 @@ export function BakeryDashboard() {
           <div className="lg:col-span-4">
             <RegistersColumn
               db={db}
+              storageBackend={storageBackend}
               role={role}
               activeTab={activeTab}
               onTabChange={setActiveTab}

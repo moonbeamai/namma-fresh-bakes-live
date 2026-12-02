@@ -1,5 +1,7 @@
 import { promises as fs } from "fs";
 import path from "path";
+import type { DocumentReference, Firestore, WriteBatch } from "firebase-admin/firestore";
+import { getFirestoreClient, getStorageBackend, type StorageBackend } from "@/lib/firestore";
 
 export type RawMaterialUnit = "bag" | "tin" | "kg";
 export type BakedProductUnit = "pcs" | "box" | "kg";
@@ -118,10 +120,25 @@ export interface BakeryDatabase {
   undo_stack?: UndoRecord[];
 }
 
+export { getStorageBackend, type StorageBackend };
+
+const COLLECTIONS = {
+  raw_materials: "raw_materials",
+  baked_products: "baked_products",
+  suppliers: "suppliers",
+  retailers: "retailers",
+  khata_entries: "khata_entries",
+  approval_queue: "approval_queue",
+  utility_bills: "utility_bills",
+  meta: "_bakery_meta",
+} as const;
+
+const UNDO_META_DOC_ID = "undo_stack";
+
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = path.join(DATA_DIR, "bakery-db.json");
 
-// Simple in-process mutex so concurrent API writes never clobber bakery-db.json
+// Simple in-process mutex so concurrent API writes never clobber local JSON or race seeding
 let writeQueue: Promise<void> = Promise.resolve();
 
 function withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -344,6 +361,10 @@ export function createSeedDatabase(): BakeryDatabase {
   };
 }
 
+// ============================================================================
+// Local JSON Fallback Helpers
+// ============================================================================
+
 function isValidDatabase(parsed: unknown): parsed is BakeryDatabase {
   if (!parsed || typeof parsed !== "object") return false;
   const db = parsed as Partial<BakeryDatabase>;
@@ -358,7 +379,7 @@ function isValidDatabase(parsed: unknown): parsed is BakeryDatabase {
   );
 }
 
-async function ensureDatabaseFile(): Promise<BakeryDatabase> {
+async function ensureLocalDatabaseFile(): Promise<BakeryDatabase> {
   await fs.mkdir(DATA_DIR, { recursive: true });
   try {
     const raw = await fs.readFile(DB_PATH, "utf-8");
@@ -377,19 +398,266 @@ async function ensureDatabaseFile(): Promise<BakeryDatabase> {
   return seed;
 }
 
-async function writeDatabase(db: BakeryDatabase): Promise<void> {
+async function writeLocalDatabase(db: BakeryDatabase): Promise<void> {
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.writeFile(DB_PATH, JSON.stringify(db, null, 2), "utf-8");
 }
 
+// ============================================================================
+// Cloud Firestore Helpers
+// ============================================================================
+
+type BatchOp =
+  | { type: "set"; ref: DocumentReference; data: Record<string, unknown> }
+  | { type: "delete"; ref: DocumentReference };
+
+async function commitBatchOps(fsDb: Firestore, ops: BatchOp[]): Promise<void> {
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch: WriteBatch = fsDb.batch();
+    const slice = ops.slice(i, i + CHUNK_SIZE);
+    for (const op of slice) {
+      if (op.type === "set") {
+        batch.set(op.ref, op.data);
+      } else {
+        batch.delete(op.ref);
+      }
+    }
+    await batch.commit();
+  }
+}
+
+async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
+  const seed = createSeedDatabase();
+
+  const [
+    rawSnap,
+    bakedSnap,
+    supSnap,
+    retSnap,
+    khataSnap,
+    appSnap,
+    billSnap,
+  ] = await Promise.all([
+    fsDb.collection(COLLECTIONS.raw_materials).get(),
+    fsDb.collection(COLLECTIONS.baked_products).get(),
+    fsDb.collection(COLLECTIONS.suppliers).get(),
+    fsDb.collection(COLLECTIONS.retailers).get(),
+    fsDb.collection(COLLECTIONS.khata_entries).get(),
+    fsDb.collection(COLLECTIONS.approval_queue).get(),
+    fsDb.collection(COLLECTIONS.utility_bills).get(),
+  ]);
+
+  const ops: BatchOp[] = [];
+
+  const queueCollectionReset = <T extends object>(
+    snap: FirebaseFirestore.QuerySnapshot,
+    collectionName: string,
+    items: T[],
+    getId: (item: T) => string
+  ) => {
+    const newIds = new Set(items.map(getId));
+    for (const doc of snap.docs) {
+      if (!newIds.has(doc.id)) {
+        ops.push({ type: "delete", ref: doc.ref });
+      }
+    }
+    for (const item of items) {
+      ops.push({
+        type: "set",
+        ref: fsDb.collection(collectionName).doc(getId(item)),
+        data: { ...item } as Record<string, unknown>,
+      });
+    }
+  };
+
+  queueCollectionReset(
+    rawSnap,
+    COLLECTIONS.raw_materials,
+    seed.raw_materials,
+    (i) => i.item_id
+  );
+  queueCollectionReset(
+    bakedSnap,
+    COLLECTIONS.baked_products,
+    seed.baked_products,
+    (i) => i.item_id
+  );
+  queueCollectionReset(
+    supSnap,
+    COLLECTIONS.suppliers,
+    seed.suppliers,
+    (s) => s.supplier_id
+  );
+  queueCollectionReset(
+    retSnap,
+    COLLECTIONS.retailers,
+    seed.retailers,
+    (r) => r.buyer_id
+  );
+  queueCollectionReset(
+    khataSnap,
+    COLLECTIONS.khata_entries,
+    seed.khata_entries,
+    (k) => k.txn_id
+  );
+  queueCollectionReset(
+    appSnap,
+    COLLECTIONS.approval_queue,
+    seed.approval_queue,
+    (a) => a.request_id
+  );
+  queueCollectionReset(
+    billSnap,
+    COLLECTIONS.utility_bills,
+    seed.utility_bills,
+    (b) => b.bill_id
+  );
+
+  ops.push({
+    type: "set",
+    ref: fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID),
+    data: { records: [] },
+  });
+
+  await commitBatchOps(fsDb, ops);
+  return seed;
+}
+
+const RAW_ORDER = [
+  "raw_maida_50kg",
+  "raw_nandini_ghee_15kg",
+  "raw_sunflower_oil_15l",
+  "raw_sugar_50kg",
+];
+const BAKED_ORDER = ["baked_buns", "baked_paneer_puff", "baked_dilpasand"];
+const SUPPLIER_ORDER = ["sup_lakshmi", "sup_nandini", "sup_metro"];
+const RETAILER_ORDER = ["buy_ramesh_cafe", "buy_ganesh_tea", "buy_sri_sai"];
+const BILL_ORDER = ["bill_bescom", "bill_bwssb", "bill_rent", "bill_act"];
+
+function sortByPreferredOrder<T>(
+  items: T[],
+  order: string[],
+  getId: (item: T) => string
+): T[] {
+  const rank = new Map(order.map((id, idx) => [id, idx]));
+  return [...items].sort((a, b) => {
+    const ra = rank.get(getId(a)) ?? Number.MAX_SAFE_INTEGER;
+    const rb = rank.get(getId(b)) ?? Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return getId(a).localeCompare(getId(b));
+  });
+}
+
+async function readFirestoreDatabase(
+  fsDb: Firestore,
+  autoSeedIfEmpty = true
+): Promise<BakeryDatabase> {
+  const [
+    rawSnap,
+    bakedSnap,
+    supSnap,
+    retSnap,
+    khataSnap,
+    appSnap,
+    billSnap,
+    undoDoc,
+  ] = await Promise.all([
+    fsDb.collection(COLLECTIONS.raw_materials).get(),
+    fsDb.collection(COLLECTIONS.baked_products).get(),
+    fsDb.collection(COLLECTIONS.suppliers).get(),
+    fsDb.collection(COLLECTIONS.retailers).get(),
+    fsDb.collection(COLLECTIONS.khata_entries).get(),
+    fsDb.collection(COLLECTIONS.approval_queue).get(),
+    fsDb.collection(COLLECTIONS.utility_bills).get(),
+    fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID).get(),
+  ]);
+
+  if (
+    autoSeedIfEmpty &&
+    rawSnap.empty &&
+    bakedSnap.empty &&
+    supSnap.empty &&
+    retSnap.empty &&
+    billSnap.empty
+  ) {
+    return seedFirestoreDatabase(fsDb);
+  }
+
+  const raw_materials = sortByPreferredOrder(
+    rawSnap.docs.map((d) => d.data() as RawMaterialItem),
+    RAW_ORDER,
+    (i) => i.item_id
+  );
+  const baked_products = sortByPreferredOrder(
+    bakedSnap.docs.map((d) => d.data() as BakedProductItem),
+    BAKED_ORDER,
+    (i) => i.item_id
+  );
+  const suppliers = sortByPreferredOrder(
+    supSnap.docs.map((d) => d.data() as Supplier),
+    SUPPLIER_ORDER,
+    (s) => s.supplier_id
+  );
+  const retailers = sortByPreferredOrder(
+    retSnap.docs.map((d) => d.data() as Retailer),
+    RETAILER_ORDER,
+    (r) => r.buyer_id
+  );
+  const khata_entries = khataSnap.docs
+    .map((d) => d.data() as KhataEntry)
+    .sort(
+      (a, b) =>
+        new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+  const approval_queue = appSnap.docs
+    .map((d) => d.data() as ApprovalRequest)
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  const utility_bills = sortByPreferredOrder(
+    billSnap.docs.map((d) => d.data() as UtilityBill),
+    BILL_ORDER,
+    (b) => b.bill_id
+  );
+  const undoData = undoDoc.data() as { records?: UndoRecord[] } | undefined;
+  const undo_stack = Array.isArray(undoData?.records) ? undoData.records : [];
+
+  return {
+    raw_materials,
+    baked_products,
+    suppliers,
+    retailers,
+    khata_entries,
+    approval_queue,
+    utility_bills,
+    undo_stack,
+  };
+}
+
+// ============================================================================
+// Public Store Operations (Firestore primary, Local JSON fallback)
+// ============================================================================
+
 export async function getBakeryState(): Promise<BakeryDatabase> {
-  return withLock(() => ensureDatabaseFile());
+  return withLock(async () => {
+    const fsDb = getFirestoreClient();
+    if (fsDb) {
+      return readFirestoreDatabase(fsDb, true);
+    }
+    return ensureLocalDatabaseFile();
+  });
 }
 
 export async function resetBakeryState(): Promise<BakeryDatabase> {
   return withLock(async () => {
+    const fsDb = getFirestoreClient();
+    if (fsDb) {
+      return seedFirestoreDatabase(fsDb);
+    }
     const seed = createSeedDatabase();
-    await writeDatabase(seed);
+    await writeLocalDatabase(seed);
     return seed;
   });
 }
@@ -580,7 +848,7 @@ function applyCreditSaleMutation(
   itemName: string,
   qty: number,
   allowCreditOverride: boolean
-): { entry: KhataEntry; item: BakedProductItem; buyer: Retailer } {
+): { entry: KhataEntry; item: BakedProductItem; buyer: Retailer; undoRecord: UndoRecord } {
   const buyer = findByName(db.retailers, buyerName);
   if (!buyer) {
     throw new Error(`Retailer "${buyerName}" not found.`);
@@ -628,8 +896,7 @@ function applyCreditSaleMutation(
   };
   db.khata_entries.push(entry);
 
-  db.undo_stack = db.undo_stack ?? [];
-  db.undo_stack.push({
+  const undoRecord: UndoRecord = {
     undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     kind: "retailer_credit_sale",
     summary: `Reversed ${qty} ${item.unit} ${item.name} credit sale to ${buyer.name}`,
@@ -639,9 +906,12 @@ function applyCreditSaleMutation(
     buyer_id: buyer.buyer_id,
     amount_inr: amountInr,
     prev_oldest_unpaid_date: prevOldestDate,
-  });
+  };
 
-  return { entry, item, buyer };
+  db.undo_stack = db.undo_stack ?? [];
+  db.undo_stack.push(undoRecord);
+
+  return { entry, item, buyer, undoRecord };
 }
 
 export async function commitCreditSale(
@@ -651,15 +921,80 @@ export async function commitCreditSale(
   options?: { allowCreditOverride?: boolean }
 ) {
   return withLock(async () => {
-    const db = await ensureDatabaseFile();
+    const fsDb = getFirestoreClient();
+    const allowOverride = Boolean(options?.allowCreditOverride);
+
+    if (fsDb) {
+      const current = await readFirestoreDatabase(fsDb, true);
+      const { entry, item, buyer, undoRecord } = applyCreditSaleMutation(
+        current,
+        buyerName,
+        itemName,
+        qty,
+        allowOverride
+      );
+
+      await fsDb.runTransaction(async (tx) => {
+        const buyerRef = fsDb.collection(COLLECTIONS.retailers).doc(buyer.buyer_id);
+        const itemRef = fsDb.collection(COLLECTIONS.baked_products).doc(item.item_id);
+        const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+        const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(entry.txn_id);
+
+        const [buyerSnap, itemSnap, undoSnap] = await Promise.all([
+          tx.get(buyerRef),
+          tx.get(itemRef),
+          tx.get(undoRef),
+        ]);
+
+        const freshBuyer = buyerSnap.data() as Retailer | undefined;
+        const freshItem = itemSnap.data() as BakedProductItem | undefined;
+        if (!freshBuyer || !freshItem) {
+          throw new Error("Target retailer or baked product not found in Firestore.");
+        }
+        if (freshItem.qty_in_stock < qty) {
+          throw new Error(
+            `Insufficient stock for ${freshItem.name}: requested ${qty} ${freshItem.unit}, available ${freshItem.qty_in_stock} ${freshItem.unit}.`
+          );
+        }
+
+        const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+        const updatedUndo: UndoRecord = {
+          ...undoRecord,
+          prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date,
+        };
+
+        tx.update(buyerRef, {
+          current_balance_inr: freshBuyer.current_balance_inr + entry.amount_inr,
+          oldest_unpaid_date:
+            freshBuyer.current_balance_inr <= 0
+              ? entry.created_at
+              : freshBuyer.oldest_unpaid_date,
+        });
+        tx.update(itemRef, {
+          qty_in_stock: freshItem.qty_in_stock - qty,
+        });
+        tx.set(khataRef, { ...entry });
+        tx.set(undoRef, { records: [...existingUndo, updatedUndo] });
+      });
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        entry,
+        item: state.baked_products.find((i) => i.item_id === item.item_id) ?? item,
+        buyer: state.retailers.find((b) => b.buyer_id === buyer.buyer_id) ?? buyer,
+        state,
+      };
+    }
+
+    const db = await ensureLocalDatabaseFile();
     const { entry, item, buyer } = applyCreditSaleMutation(
       db,
       buyerName,
       itemName,
       qty,
-      Boolean(options?.allowCreditOverride)
+      allowOverride
     );
-    await writeDatabase(db);
+    await writeLocalDatabase(db);
     return { entry, item, buyer, state: db };
   });
 }
@@ -671,7 +1006,11 @@ export async function requestOwnerApproval(
   reason: string
 ) {
   return withLock(async () => {
-    const db = await ensureDatabaseFile();
+    const fsDb = getFirestoreClient();
+    const db = fsDb
+      ? await readFirestoreDatabase(fsDb, true)
+      : await ensureLocalDatabaseFile();
+
     const buyer = findByName(db.retailers, buyerName);
     const item = findByName(db.baked_products, itemName);
 
@@ -690,8 +1029,17 @@ export async function requestOwnerApproval(
       created_at: new Date().toISOString(),
     };
 
+    if (fsDb) {
+      await fsDb
+        .collection(COLLECTIONS.approval_queue)
+        .doc(request.request_id)
+        .set({ ...request });
+      const state = await readFirestoreDatabase(fsDb, false);
+      return { request, state };
+    }
+
     db.approval_queue.unshift(request);
-    await writeDatabase(db);
+    await writeLocalDatabase(db);
     return { request, state: db };
   });
 }
@@ -701,7 +1049,98 @@ export async function resolveApprovalRequest(
   decision: "approved" | "rejected"
 ) {
   return withLock(async () => {
-    const db = await ensureDatabaseFile();
+    const fsDb = getFirestoreClient();
+
+    if (fsDb) {
+      const current = await readFirestoreDatabase(fsDb, true);
+      const req = current.approval_queue.find((r) => r.request_id === requestId);
+      if (!req) {
+        throw new Error(`Approval request "${requestId}" not found.`);
+      }
+      if (req.status !== "pending") {
+        throw new Error(`Approval request "${requestId}" is already ${req.status}.`);
+      }
+
+      if (decision === "rejected") {
+        await fsDb
+          .collection(COLLECTIONS.approval_queue)
+          .doc(requestId)
+          .update({ status: "rejected" });
+        const state = await readFirestoreDatabase(fsDb, false);
+        const updatedReq = state.approval_queue.find((r) => r.request_id === requestId) ?? {
+          ...req,
+          status: "rejected" as const,
+        };
+        return { request: updatedReq, entry: null, state };
+      }
+
+      const { entry, item, buyer, undoRecord } = applyCreditSaleMutation(
+        current,
+        req.buyer_name,
+        req.item_name,
+        req.qty,
+        true
+      );
+
+      await fsDb.runTransaction(async (tx) => {
+        const reqRef = fsDb.collection(COLLECTIONS.approval_queue).doc(requestId);
+        const buyerRef = fsDb.collection(COLLECTIONS.retailers).doc(buyer.buyer_id);
+        const itemRef = fsDb.collection(COLLECTIONS.baked_products).doc(item.item_id);
+        const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+        const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(entry.txn_id);
+
+        const [reqSnap, buyerSnap, itemSnap, undoSnap] = await Promise.all([
+          tx.get(reqRef),
+          tx.get(buyerRef),
+          tx.get(itemRef),
+          tx.get(undoRef),
+        ]);
+
+        const freshReq = reqSnap.data() as ApprovalRequest | undefined;
+        const freshBuyer = buyerSnap.data() as Retailer | undefined;
+        const freshItem = itemSnap.data() as BakedProductItem | undefined;
+        if (!freshReq || freshReq.status !== "pending") {
+          throw new Error(`Approval request "${requestId}" is no longer pending.`);
+        }
+        if (!freshBuyer || !freshItem) {
+          throw new Error("Target retailer or baked product not found in Firestore.");
+        }
+        if (freshItem.qty_in_stock < req.qty) {
+          throw new Error(
+            `Insufficient stock for ${freshItem.name}: requested ${req.qty} ${freshItem.unit}, available ${freshItem.qty_in_stock} ${freshItem.unit}.`
+          );
+        }
+
+        const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+        tx.update(reqRef, { status: "approved" });
+        tx.update(buyerRef, {
+          current_balance_inr: freshBuyer.current_balance_inr + entry.amount_inr,
+          oldest_unpaid_date:
+            freshBuyer.current_balance_inr <= 0
+              ? entry.created_at
+              : freshBuyer.oldest_unpaid_date,
+        });
+        tx.update(itemRef, {
+          qty_in_stock: freshItem.qty_in_stock - req.qty,
+        });
+        tx.set(khataRef, { ...entry });
+        tx.set(undoRef, {
+          records: [
+            ...existingUndo,
+            { ...undoRecord, prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date },
+          ],
+        });
+      });
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      const updatedReq = state.approval_queue.find((r) => r.request_id === requestId) ?? {
+        ...req,
+        status: "approved" as const,
+      };
+      return { request: updatedReq, entry, state };
+    }
+
+    const db = await ensureLocalDatabaseFile();
     const request = db.approval_queue.find((r) => r.request_id === requestId);
     if (!request) {
       throw new Error(`Approval request "${requestId}" not found.`);
@@ -712,7 +1151,7 @@ export async function resolveApprovalRequest(
 
     if (decision === "rejected") {
       request.status = "rejected";
-      await writeDatabase(db);
+      await writeLocalDatabase(db);
       return { request, entry: null, state: db };
     }
 
@@ -724,7 +1163,7 @@ export async function resolveApprovalRequest(
       true
     );
     request.status = "approved";
-    await writeDatabase(db);
+    await writeLocalDatabase(db);
     return { request, entry, state: db };
   });
 }
@@ -750,15 +1189,18 @@ export async function logStockOrPayment(
   qtyOrAmount: number
 ) {
   return withLock(async () => {
-    const db = await ensureDatabaseFile();
     if (!Number.isFinite(qtyOrAmount) || qtyOrAmount <= 0) {
       throw new Error("Quantity or amount must be greater than zero.");
     }
 
+    const fsDb = getFirestoreClient();
+    const db = fsDb
+      ? await readFirestoreDatabase(fsDb, true)
+      : await ensureLocalDatabaseFile();
+
     db.undo_stack = db.undo_stack ?? [];
 
     if (actionType === "supplier_stock_in") {
-      // Strictly add only to raw_materials
       const rawItem = findByName(db.raw_materials, itemOrMode);
       if (!rawItem) {
         throw new Error(
@@ -766,13 +1208,8 @@ export async function logStockOrPayment(
         );
       }
       const supplier = findByName(db.suppliers, partyName || rawItem.preferred_supplier);
-      rawItem.qty_in_stock += qtyOrAmount;
       const addedValueInr = Math.round(rawItem.purchase_cost_inr * qtyOrAmount);
-      if (supplier) {
-        supplier.pending_payable_inr += addedValueInr;
-      }
-
-      db.undo_stack.push({
+      const undoRecord: UndoRecord = {
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "supplier_stock_in",
         summary: `Reversed +${qtyOrAmount} ${rawItem.unit} ${rawItem.name} delivery from ${supplier?.name ?? partyName}`,
@@ -780,9 +1217,62 @@ export async function logStockOrPayment(
         qty: qtyOrAmount,
         supplier_id: supplier?.supplier_id,
         amount_inr: addedValueInr,
-      });
+      };
 
-      await writeDatabase(db);
+      if (fsDb) {
+        let newQty = rawItem.qty_in_stock + qtyOrAmount;
+        let newPayable = supplier ? supplier.pending_payable_inr + addedValueInr : null;
+
+        await fsDb.runTransaction(async (tx) => {
+          const itemRef = fsDb.collection(COLLECTIONS.raw_materials).doc(rawItem.item_id);
+          const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+          const supRef = supplier
+            ? fsDb.collection(COLLECTIONS.suppliers).doc(supplier.supplier_id)
+            : null;
+
+          const [itemSnap, undoSnap, supSnap] = await Promise.all([
+            tx.get(itemRef),
+            tx.get(undoRef),
+            supRef ? tx.get(supRef) : Promise.resolve(null),
+          ]);
+
+          const freshItem = itemSnap.data() as RawMaterialItem | undefined;
+          if (!freshItem) {
+            throw new Error(`Raw material "${rawItem.name}" missing in Firestore.`);
+          }
+          newQty = freshItem.qty_in_stock + qtyOrAmount;
+          tx.update(itemRef, { qty_in_stock: newQty });
+
+          if (supRef && supSnap?.exists) {
+            const freshSup = supSnap.data() as Supplier;
+            newPayable = freshSup.pending_payable_inr + addedValueInr;
+            tx.update(supRef, { pending_payable_inr: newPayable });
+          }
+
+          const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action_type: actionType,
+          party_name: supplier?.name ?? partyName,
+          item_name: rawItem.name,
+          qty: qtyOrAmount,
+          unit: rawItem.unit,
+          new_qty_in_stock: newQty,
+          added_value_inr: addedValueInr,
+          new_payable_inr: newPayable,
+          state,
+        };
+      }
+
+      rawItem.qty_in_stock += qtyOrAmount;
+      if (supplier) {
+        supplier.pending_payable_inr += addedValueInr;
+      }
+      db.undo_stack.push(undoRecord);
+      await writeLocalDatabase(db);
       return {
         action_type: actionType,
         party_name: supplier?.name ?? partyName,
@@ -797,22 +1287,49 @@ export async function logStockOrPayment(
     }
 
     if (actionType === "baked_batch_in") {
-      // Strictly add only to baked_products
       const bakedItem = findByName(db.baked_products, itemOrMode);
       if (!bakedItem) {
         throw new Error(`Baked product "${itemOrMode}" not found.`);
       }
-      bakedItem.qty_in_stock += qtyOrAmount;
-
-      db.undo_stack.push({
+      const undoRecord: UndoRecord = {
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "baked_batch_in",
         summary: `Reversed fresh batch +${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
         item_id: bakedItem.item_id,
         qty: qtyOrAmount,
-      });
+      };
 
-      await writeDatabase(db);
+      if (fsDb) {
+        let newQty = bakedItem.qty_in_stock + qtyOrAmount;
+        await fsDb.runTransaction(async (tx) => {
+          const itemRef = fsDb.collection(COLLECTIONS.baked_products).doc(bakedItem.item_id);
+          const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+          const [itemSnap, undoSnap] = await Promise.all([tx.get(itemRef), tx.get(undoRef)]);
+          const freshItem = itemSnap.data() as BakedProductItem | undefined;
+          if (!freshItem) {
+            throw new Error(`Baked product "${bakedItem.name}" missing in Firestore.`);
+          }
+          newQty = freshItem.qty_in_stock + qtyOrAmount;
+          const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.update(itemRef, { qty_in_stock: newQty });
+          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action_type: actionType,
+          party_name: partyName || "Bakery Kitchen",
+          item_name: bakedItem.name,
+          qty: qtyOrAmount,
+          unit: bakedItem.unit,
+          new_qty_in_stock: newQty,
+          state,
+        };
+      }
+
+      bakedItem.qty_in_stock += qtyOrAmount;
+      db.undo_stack.push(undoRecord);
+      await writeLocalDatabase(db);
       return {
         action_type: actionType,
         party_name: partyName || "Bakery Kitchen",
@@ -830,12 +1347,69 @@ export async function logStockOrPayment(
         throw new Error(`Supplier "${partyName}" not found.`);
       }
       const requestedPay = Math.round(qtyOrAmount);
+      const mode = parsePaymentMode(itemOrMode, "UPI");
+      const txnId = `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
+
+      if (fsDb) {
+        let actualPaid = requestedPay;
+        let remainingPayable = supplier.pending_payable_inr;
+        let entry!: KhataEntry;
+
+        await fsDb.runTransaction(async (tx) => {
+          const supRef = fsDb.collection(COLLECTIONS.suppliers).doc(supplier.supplier_id);
+          const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(txnId);
+          const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+
+          const [supSnap, undoSnap] = await Promise.all([tx.get(supRef), tx.get(undoRef)]);
+          const freshSup = supSnap.data() as Supplier | undefined;
+          if (!freshSup) {
+            throw new Error(`Supplier "${supplier.name}" missing in Firestore.`);
+          }
+
+          actualPaid = Math.min(requestedPay, freshSup.pending_payable_inr || requestedPay);
+          remainingPayable = Math.max(0, freshSup.pending_payable_inr - actualPaid);
+          entry = {
+            txn_id: txnId,
+            direction: "out",
+            category: "supplier_payment",
+            party_name: freshSup.name,
+            description: `Supplier payment to ${freshSup.name} via ${mode}`,
+            amount_inr: actualPaid,
+            payment_mode: mode,
+            status: "committed",
+            created_at: nowIso,
+          };
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "supplier_payment",
+            summary: `Reversed ₹${actualPaid.toLocaleString("en-IN")} payment to ${freshSup.name}`,
+            txn_id: txnId,
+            supplier_id: freshSup.supplier_id,
+            amount_inr: actualPaid,
+          };
+          const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.update(supRef, { pending_payable_inr: remainingPayable });
+          tx.set(khataRef, { ...entry });
+          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action_type: actionType,
+          party_name: supplier.name,
+          mode,
+          amount_inr: actualPaid,
+          remaining_payable_inr: remainingPayable,
+          entry,
+          state,
+        };
+      }
+
       const actualPaid = Math.min(requestedPay, supplier.pending_payable_inr || requestedPay);
       supplier.pending_payable_inr = Math.max(0, supplier.pending_payable_inr - actualPaid);
-
-      const mode = parsePaymentMode(itemOrMode, "UPI");
       const entry: KhataEntry = {
-        txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        txn_id: txnId,
         direction: "out",
         category: "supplier_payment",
         party_name: supplier.name,
@@ -843,10 +1417,9 @@ export async function logStockOrPayment(
         amount_inr: actualPaid,
         payment_mode: mode,
         status: "committed",
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
       };
       db.khata_entries.push(entry);
-
       db.undo_stack.push({
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "supplier_payment",
@@ -855,8 +1428,7 @@ export async function logStockOrPayment(
         supplier_id: supplier.supplier_id,
         amount_inr: actualPaid,
       });
-
-      await writeDatabase(db);
+      await writeLocalDatabase(db);
       return {
         action_type: actionType,
         party_name: supplier.name,
@@ -874,15 +1446,74 @@ export async function logStockOrPayment(
         throw new Error(`Retailer "${partyName}" not found.`);
       }
       const paymentInr = Math.round(qtyOrAmount);
+      const mode = parsePaymentMode(itemOrMode, "UPI");
+      const txnId = `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
+
+      if (fsDb) {
+        let remainingBalance = buyer.current_balance_inr;
+        let entry!: KhataEntry;
+
+        await fsDb.runTransaction(async (tx) => {
+          const buyerRef = fsDb.collection(COLLECTIONS.retailers).doc(buyer.buyer_id);
+          const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(txnId);
+          const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+
+          const [buyerSnap, undoSnap] = await Promise.all([tx.get(buyerRef), tx.get(undoRef)]);
+          const freshBuyer = buyerSnap.data() as Retailer | undefined;
+          if (!freshBuyer) {
+            throw new Error(`Retailer "${buyer.name}" missing in Firestore.`);
+          }
+          const prevOldestDate = freshBuyer.oldest_unpaid_date;
+          remainingBalance = Math.max(0, freshBuyer.current_balance_inr - paymentInr);
+          entry = {
+            txn_id: txnId,
+            direction: "in",
+            category: "retailer_payment",
+            party_name: freshBuyer.name,
+            description: `Retailer credit settlement via ${mode}`,
+            amount_inr: paymentInr,
+            payment_mode: mode,
+            status: "committed",
+            created_at: nowIso,
+          };
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "b2b_payment",
+            summary: `Reversed ₹${paymentInr.toLocaleString("en-IN")} collection from ${freshBuyer.name}`,
+            txn_id: txnId,
+            buyer_id: freshBuyer.buyer_id,
+            amount_inr: paymentInr,
+            prev_oldest_unpaid_date: prevOldestDate,
+          };
+          const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.update(buyerRef, {
+            current_balance_inr: remainingBalance,
+            oldest_unpaid_date: remainingBalance === 0 ? nowIso : prevOldestDate,
+          });
+          tx.set(khataRef, { ...entry });
+          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action_type: actionType,
+          party_name: buyer.name,
+          mode,
+          amount_inr: paymentInr,
+          remaining_balance_inr: remainingBalance,
+          entry,
+          state,
+        };
+      }
+
       const prevOldestDate = buyer.oldest_unpaid_date;
       buyer.current_balance_inr = Math.max(0, buyer.current_balance_inr - paymentInr);
       if (buyer.current_balance_inr === 0) {
-        buyer.oldest_unpaid_date = new Date().toISOString();
+        buyer.oldest_unpaid_date = nowIso;
       }
-
-      const mode = parsePaymentMode(itemOrMode, "UPI");
       const entry: KhataEntry = {
-        txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        txn_id: txnId,
         direction: "in",
         category: "retailer_payment",
         party_name: buyer.name,
@@ -890,10 +1521,9 @@ export async function logStockOrPayment(
         amount_inr: paymentInr,
         payment_mode: mode,
         status: "committed",
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
       };
       db.khata_entries.push(entry);
-
       db.undo_stack.push({
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "b2b_payment",
@@ -903,8 +1533,7 @@ export async function logStockOrPayment(
         amount_inr: paymentInr,
         prev_oldest_unpaid_date: prevOldestDate,
       });
-
-      await writeDatabase(db);
+      await writeLocalDatabase(db);
       return {
         action_type: actionType,
         party_name: buyer.name,
@@ -933,17 +1562,37 @@ export async function logStockOrPayment(
       status: "committed",
       created_at: new Date().toISOString(),
     };
-    db.khata_entries.push(entry);
-
-    db.undo_stack.push({
+    const undoRecord: UndoRecord = {
       undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       kind: "counter_collection",
       summary: `Reversed EOD counter collection ₹${amountInr.toLocaleString("en-IN")}`,
       txn_id: entry.txn_id,
       amount_inr: amountInr,
-    });
+    };
 
-    await writeDatabase(db);
+    if (fsDb) {
+      await fsDb.runTransaction(async (tx) => {
+        const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(entry.txn_id);
+        const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+        const undoSnap = await tx.get(undoRef);
+        const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+        tx.set(khataRef, { ...entry });
+        tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+      });
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        action_type: actionType,
+        party_name: entry.party_name,
+        mode,
+        amount_inr: amountInr,
+        entry,
+        state,
+      };
+    }
+
+    db.khata_entries.push(entry);
+    db.undo_stack.push(undoRecord);
+    await writeLocalDatabase(db);
     return {
       action_type: actionType,
       party_name: entry.party_name,
@@ -961,7 +1610,10 @@ export async function logOrCheckUtilityBill(
   amountInr?: number
 ) {
   return withLock(async () => {
-    const db = await ensureDatabaseFile();
+    const fsDb = getFirestoreClient();
+    const db = fsDb
+      ? await readFirestoreDatabase(fsDb, true)
+      : await ensureLocalDatabaseFile();
     db.undo_stack = db.undo_stack ?? [];
 
     if (action === "check") {
@@ -981,14 +1633,75 @@ export async function logOrCheckUtilityBill(
       if (!existing) {
         throw new Error(`Utility bill "${billName}" not found.`);
       }
+      const txnId = `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
+
+      if (fsDb) {
+        let updatedBill!: UtilityBill;
+        let entry!: KhataEntry;
+
+        await fsDb.runTransaction(async (tx) => {
+          const billRef = fsDb.collection(COLLECTIONS.utility_bills).doc(existing.bill_id);
+          const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(txnId);
+          const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+
+          const [billSnap, undoSnap] = await Promise.all([tx.get(billRef), tx.get(undoRef)]);
+          const freshBill = billSnap.data() as UtilityBill | undefined;
+          if (!freshBill) {
+            throw new Error(`Utility bill "${existing.name}" missing in Firestore.`);
+          }
+          const prevStatus = freshBill.status;
+          const finalAmount =
+            amountInr && amountInr > 0 ? Math.round(amountInr) : freshBill.amount_inr;
+
+          updatedBill = {
+            ...freshBill,
+            status: "paid",
+            amount_inr: finalAmount,
+          };
+          entry = {
+            txn_id: txnId,
+            direction: "out",
+            category: "utility_payment",
+            party_name: freshBill.name,
+            description: `Utility bill payment — ${freshBill.name}`,
+            amount_inr: finalAmount,
+            payment_mode: "UPI",
+            status: "committed",
+            created_at: nowIso,
+          };
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "utility_payment",
+            summary: `Reversed utility payment for ${freshBill.name}`,
+            txn_id: txnId,
+            bill_id: freshBill.bill_id,
+            amount_inr: finalAmount,
+            prev_bill_status: prevStatus,
+          };
+          const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.update(billRef, { status: "paid", amount_inr: finalAmount });
+          tx.set(khataRef, { ...entry });
+          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action,
+          bill: updatedBill,
+          entry,
+          due_bills: state.utility_bills.filter((b) => b.status === "due"),
+          state,
+        };
+      }
+
       const prevStatus = existing.status;
       existing.status = "paid";
       if (amountInr && amountInr > 0) {
         existing.amount_inr = Math.round(amountInr);
       }
-
       const entry: KhataEntry = {
-        txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        txn_id: txnId,
         direction: "out",
         category: "utility_payment",
         party_name: existing.name,
@@ -996,10 +1709,9 @@ export async function logOrCheckUtilityBill(
         amount_inr: existing.amount_inr,
         payment_mode: "UPI",
         status: "committed",
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
       };
       db.khata_entries.push(entry);
-
       db.undo_stack.push({
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "utility_payment",
@@ -1009,8 +1721,7 @@ export async function logOrCheckUtilityBill(
         amount_inr: existing.amount_inr,
         prev_bill_status: prevStatus,
       });
-
-      await writeDatabase(db);
+      await writeLocalDatabase(db);
       return {
         action,
         bill: existing,
@@ -1020,12 +1731,26 @@ export async function logOrCheckUtilityBill(
       };
     }
 
+    // action === "log"
     if (existing) {
-      if (amountInr && amountInr > 0) {
-        existing.amount_inr = Math.round(amountInr);
+      const updatedAmount =
+        amountInr && amountInr > 0 ? Math.round(amountInr) : existing.amount_inr;
+      if (fsDb) {
+        await fsDb
+          .collection(COLLECTIONS.utility_bills)
+          .doc(existing.bill_id)
+          .update({ amount_inr: updatedAmount, status: "due" });
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action,
+          bill: { ...existing, amount_inr: updatedAmount, status: "due" as const },
+          due_bills: state.utility_bills.filter((b) => b.status === "due"),
+          state,
+        };
       }
+      existing.amount_inr = updatedAmount;
       existing.status = "due";
-      await writeDatabase(db);
+      await writeLocalDatabase(db);
       return {
         action,
         bill: existing,
@@ -1041,8 +1766,23 @@ export async function logOrCheckUtilityBill(
       due_date: daysFromToday(7).slice(0, 10),
       status: "due",
     };
+
+    if (fsDb) {
+      await fsDb
+        .collection(COLLECTIONS.utility_bills)
+        .doc(newBill.bill_id)
+        .set({ ...newBill });
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        action,
+        bill: newBill,
+        due_bills: state.utility_bills.filter((b) => b.status === "due"),
+        state,
+      };
+    }
+
     db.utility_bills.push(newBill);
-    await writeDatabase(db);
+    await writeLocalDatabase(db);
     return {
       action,
       bill: newBill,
@@ -1054,7 +1794,222 @@ export async function logOrCheckUtilityBill(
 
 export async function undoLastAction() {
   return withLock(async () => {
-    const db = await ensureDatabaseFile();
+    const fsDb = getFirestoreClient();
+
+    if (fsDb) {
+      let undoneRecord!: UndoRecord;
+      let undoneEntry: KhataEntry | null = null;
+
+      await fsDb.runTransaction(async (tx) => {
+        const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+        const undoSnap = await tx.get(undoRef);
+        const records = [
+          ...((undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? []),
+        ];
+
+        const record = records.pop();
+
+        if (record) {
+          undoneRecord = record;
+          const khataRef = record.txn_id
+            ? fsDb.collection(COLLECTIONS.khata_entries).doc(record.txn_id)
+            : null;
+          const buyerRef = record.buyer_id
+            ? fsDb.collection(COLLECTIONS.retailers).doc(record.buyer_id)
+            : null;
+          const bakedRef =
+            (record.kind === "retailer_credit_sale" || record.kind === "baked_batch_in") &&
+            record.item_id
+              ? fsDb.collection(COLLECTIONS.baked_products).doc(record.item_id)
+              : null;
+          const rawRef =
+            record.kind === "supplier_stock_in" && record.item_id
+              ? fsDb.collection(COLLECTIONS.raw_materials).doc(record.item_id)
+              : null;
+          const supRef = record.supplier_id
+            ? fsDb.collection(COLLECTIONS.suppliers).doc(record.supplier_id)
+            : null;
+          const billRef = record.bill_id
+            ? fsDb.collection(COLLECTIONS.utility_bills).doc(record.bill_id)
+            : null;
+
+          // All Firestore transaction reads must precede writes
+          const [khataSnap, buyerSnap, bakedSnap, rawSnap, supSnap, billSnap] =
+            await Promise.all([
+              khataRef ? tx.get(khataRef) : Promise.resolve(null),
+              buyerRef ? tx.get(buyerRef) : Promise.resolve(null),
+              bakedRef ? tx.get(bakedRef) : Promise.resolve(null),
+              rawRef ? tx.get(rawRef) : Promise.resolve(null),
+              supRef ? tx.get(supRef) : Promise.resolve(null),
+              billRef ? tx.get(billRef) : Promise.resolve(null),
+            ]);
+
+          if (khataRef && khataSnap?.exists) {
+            const kData = khataSnap.data() as KhataEntry;
+            tx.update(khataRef, { status: "undone" });
+            undoneEntry = { ...kData, status: "undone" };
+          }
+
+          switch (record.kind) {
+            case "retailer_credit_sale": {
+              if (buyerRef && buyerSnap?.exists && record.amount_inr) {
+                const b = buyerSnap.data() as Retailer;
+                tx.update(buyerRef, {
+                  current_balance_inr: Math.max(0, b.current_balance_inr - record.amount_inr),
+                  ...(record.prev_oldest_unpaid_date
+                    ? { oldest_unpaid_date: record.prev_oldest_unpaid_date }
+                    : {}),
+                });
+              }
+              if (bakedRef && bakedSnap?.exists && record.qty) {
+                const i = bakedSnap.data() as BakedProductItem;
+                tx.update(bakedRef, { qty_in_stock: i.qty_in_stock + record.qty });
+              }
+              break;
+            }
+            case "supplier_stock_in": {
+              if (rawRef && rawSnap?.exists && record.qty) {
+                const r = rawSnap.data() as RawMaterialItem;
+                tx.update(rawRef, {
+                  qty_in_stock: Math.max(0, r.qty_in_stock - record.qty),
+                });
+              }
+              if (supRef && supSnap?.exists && record.amount_inr) {
+                const s = supSnap.data() as Supplier;
+                tx.update(supRef, {
+                  pending_payable_inr: Math.max(
+                    0,
+                    s.pending_payable_inr - record.amount_inr
+                  ),
+                });
+              }
+              break;
+            }
+            case "baked_batch_in": {
+              if (bakedRef && bakedSnap?.exists && record.qty) {
+                const i = bakedSnap.data() as BakedProductItem;
+                tx.update(bakedRef, {
+                  qty_in_stock: Math.max(0, i.qty_in_stock - record.qty),
+                });
+              }
+              break;
+            }
+            case "supplier_payment": {
+              if (supRef && supSnap?.exists && record.amount_inr) {
+                const s = supSnap.data() as Supplier;
+                tx.update(supRef, {
+                  pending_payable_inr: s.pending_payable_inr + record.amount_inr,
+                });
+              }
+              break;
+            }
+            case "b2b_payment": {
+              if (buyerRef && buyerSnap?.exists && record.amount_inr) {
+                const b = buyerSnap.data() as Retailer;
+                tx.update(buyerRef, {
+                  current_balance_inr: b.current_balance_inr + record.amount_inr,
+                  ...(record.prev_oldest_unpaid_date
+                    ? { oldest_unpaid_date: record.prev_oldest_unpaid_date }
+                    : {}),
+                });
+              }
+              break;
+            }
+            case "utility_payment": {
+              if (billRef && billSnap?.exists) {
+                tx.update(billRef, { status: record.prev_bill_status ?? "due" });
+              }
+              break;
+            }
+            case "counter_collection": {
+              break;
+            }
+          }
+
+          tx.set(undoRef, { records });
+          return;
+        }
+
+        // Fallback when undo_stack is empty: reverse latest committed khata_entries doc
+        const khataSnap = await tx.get(fsDb.collection(COLLECTIONS.khata_entries));
+        const committed = khataSnap.docs
+          .map((d) => d.data() as KhataEntry)
+          .filter((e) => e.status === "committed")
+          .sort(
+            (a, b) =>
+              new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          )
+          .pop();
+
+        if (!committed) {
+          throw new Error("No committed actions available to undo.");
+        }
+
+        const [retSnap, supSnap, billSnap] = await Promise.all([
+          tx.get(fsDb.collection(COLLECTIONS.retailers)),
+          tx.get(fsDb.collection(COLLECTIONS.suppliers)),
+          tx.get(fsDb.collection(COLLECTIONS.utility_bills)),
+        ]);
+
+        const khataRef = fsDb.collection(COLLECTIONS.khata_entries).doc(committed.txn_id);
+        tx.update(khataRef, { status: "undone" });
+        undoneEntry = { ...committed, status: "undone" };
+
+        if (
+          committed.category === "retailer_credit_sale" ||
+          committed.category === "retailer_payment"
+        ) {
+          const buyers = retSnap.docs.map((d) => d.data() as Retailer);
+          const buyer = findByName(buyers, committed.party_name);
+          if (buyer) {
+            const nextBal =
+              committed.category === "retailer_credit_sale"
+                ? Math.max(0, buyer.current_balance_inr - committed.amount_inr)
+                : buyer.current_balance_inr + committed.amount_inr;
+            tx.update(fsDb.collection(COLLECTIONS.retailers).doc(buyer.buyer_id), {
+              current_balance_inr: nextBal,
+            });
+          }
+        } else if (committed.category === "supplier_payment") {
+          const suppliers = supSnap.docs.map((d) => d.data() as Supplier);
+          const supplier = findByName(suppliers, committed.party_name);
+          if (supplier) {
+            tx.update(fsDb.collection(COLLECTIONS.suppliers).doc(supplier.supplier_id), {
+              pending_payable_inr: supplier.pending_payable_inr + committed.amount_inr,
+            });
+          }
+        } else if (committed.category === "utility_payment") {
+          const bills = billSnap.docs.map((d) => d.data() as UtilityBill);
+          const bill = findByName(bills, committed.party_name);
+          if (bill) {
+            tx.update(fsDb.collection(COLLECTIONS.utility_bills).doc(bill.bill_id), {
+              status: "due",
+            });
+          }
+        }
+
+        undoneRecord = {
+          undo_id: `undo_fallback_${Date.now()}`,
+          kind:
+            committed.category === "retailer_payment"
+              ? "b2b_payment"
+              : committed.category,
+          summary: `Reversed ${committed.party_name} (${committed.description})`,
+          txn_id: committed.txn_id,
+          amount_inr: committed.amount_inr,
+        };
+      });
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        undone_record: undoneRecord,
+        undone_entry: undoneEntry,
+        state,
+      };
+    }
+
+    // Local JSON fallback
+    const db = await ensureLocalDatabaseFile();
     db.undo_stack = db.undo_stack ?? [];
 
     const record = db.undo_stack.pop();
@@ -1133,12 +2088,11 @@ export async function undoLastAction() {
           break;
         }
         case "counter_collection": {
-          // Marking the khata_entries record as "undone" reverses the cashflow entry
           break;
         }
       }
 
-      await writeDatabase(db);
+      await writeLocalDatabase(db);
       return {
         undone_record: record,
         undone_entry: undoneEntry,
@@ -1146,7 +2100,6 @@ export async function undoLastAction() {
       };
     }
 
-    // Fallback for seeded khata_entries if no live undo_stack entries exist
     const committed = [...db.khata_entries]
       .reverse()
       .find((entry) => entry.status === "committed");
@@ -1179,11 +2132,14 @@ export async function undoLastAction() {
       }
     }
 
-    await writeDatabase(db);
+    await writeLocalDatabase(db);
     return {
       undone_record: {
         undo_id: `undo_fallback_${Date.now()}`,
-        kind: committed.category,
+        kind:
+          committed.category === "retailer_payment"
+            ? "b2b_payment"
+            : committed.category,
         summary: `Reversed ${committed.party_name} (${committed.description})`,
         txn_id: committed.txn_id,
         amount_inr: committed.amount_inr,

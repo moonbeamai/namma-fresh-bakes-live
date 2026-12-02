@@ -25,11 +25,13 @@ import type {
   KhataEntry,
   KhataFilter,
   RegisterTab,
+  StorageBackend,
   UserRole,
 } from "@/types/bakery";
 
 interface RegistersColumnProps {
   db: BakeryDatabase | null;
+  storageBackend: StorageBackend | null;
   role: UserRole;
   activeTab: RegisterTab;
   onTabChange: (tab: RegisterTab) => void;
@@ -55,6 +57,7 @@ function isCashFlowEntry(entry: KhataEntry): boolean {
 
 export function RegistersColumn({
   db,
+  storageBackend,
   role,
   activeTab,
   onTabChange,
@@ -204,9 +207,21 @@ export function RegistersColumn({
             <h2 className="text-sm font-semibold text-[#202124]">
               Live Bakery Registers
             </h2>
-            <span className="text-[11px] text-[#5F6368]">
-              Firestore-ready
-            </span>
+            {storageBackend === "firestore" ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F4EA] px-2.5 py-0.5 text-[11px] font-medium text-[#1E8E3E] ring-1 ring-[#CEEAD6]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#1E8E3E]" />
+                Cloud Firestore • Live
+              </span>
+            ) : storageBackend === "local_json" ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F1F3F4] px-2.5 py-0.5 text-[11px] font-medium text-[#5F6368] ring-1 ring-[#E8EAED]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#5F6368]" />
+                Local JSON Fallback
+              </span>
+            ) : (
+              <span className="inline-flex items-center rounded-full bg-[#F1F3F4] px-2.5 py-0.5 text-[11px] font-medium text-[#5F6368]">
+                Connecting...
+              </span>
+            )}
           </div>
 
           <div
