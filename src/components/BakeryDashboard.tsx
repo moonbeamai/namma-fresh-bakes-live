@@ -1,0 +1,1178 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FunctionCall } from "@google/genai";
+import { TopHeader } from "@/components/TopHeader";
+import {
+  VoiceConsoleCard,
+  type DemoCommand,
+} from "@/components/VoiceConsoleCard";
+import { ActionFeedColumn } from "@/components/ActionFeedColumn";
+import { RegistersColumn } from "@/components/RegistersColumn";
+import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
+import {
+  LiveVoiceClient,
+  type LiveConnectionState,
+  type LiveToolApiResponse,
+} from "@/lib/liveVoiceClient";
+import type {
+  ActionFeedItem,
+  ApprovalRequest,
+  BakeryDatabase,
+  InventorySubTab,
+  MicMode,
+  PendingReadback,
+  PromptCardType,
+  RegisterTab,
+  UndoRecord,
+  UserRole,
+} from "@/types/bakery";
+
+interface ToolApiResponse<T = Record<string, unknown>> {
+  ok: boolean;
+  tool?: string;
+  latency_ms?: number;
+  result?: T;
+  state?: BakeryDatabase;
+  error?: string;
+}
+
+function formatTimeNow(): string {
+  return new Date().toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+function makeFeedId(): string {
+  return `feed_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function BakeryDashboard() {
+  const [db, setDb] = useState<BakeryDatabase | null>(null);
+  const [role, setRole] = useState<UserRole>("Dispatch Staff");
+  const [connectionState, setConnectionState] =
+    useState<LiveConnectionState>("idle");
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [micLevel, setMicLevel] = useState(0);
+  const [pttHeld, setPttHeld] = useState(false);
+
+  const [rnnoiseActive, setRnnoiseActive] = useState(true);
+  const [micMode, setMicMode] = useState<MicMode>("Hands-Free");
+  const [activePromptCard, setActivePromptCard] =
+    useState<PromptCardType>("Credit");
+  const [bargeInActive, setBargeInActive] = useState(false);
+  const [activeTab, setActiveTab] = useState<RegisterTab>("inventory");
+  const [inventorySubTab, setInventorySubTab] =
+    useState<InventorySubTab>("raw");
+
+  const [feed, setFeed] = useState<ActionFeedItem[]>([]);
+  const [pendingReadback, setPendingReadback] =
+    useState<PendingReadback | null>(null);
+
+  const [isBusy, setIsBusy] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [activeModel, setActiveModel] = useState<string>(
+    process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL?.trim() || "gemini-3.8-live"
+  );
+  const [turnCostInr, setTurnCostInr] = useState<string>("₹0.15");
+  const [turnCount, setTurnCount] = useState(0);
+
+  const voiceClientRef = useRef<LiveVoiceClient | null>(null);
+  const bargeInTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const upsertFeedItem = useCallback((item: ActionFeedItem) => {
+    setFeed((prev) => {
+      const idx = prev.findIndex((p) => p.id === item.id);
+      if (idx === -1) return [item, ...prev];
+      const next = [...prev];
+      next[idx] = item;
+      return next;
+    });
+  }, []);
+
+  const flashBargeIn = useCallback(() => {
+    setBargeInActive(true);
+    if (bargeInTimerRef.current) {
+      clearTimeout(bargeInTimerRef.current);
+    }
+    bargeInTimerRef.current = setTimeout(() => {
+      setBargeInActive(false);
+    }, 2200);
+  }, []);
+
+  const refreshState = useCallback(async () => {
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      const data = (await res.json()) as ToolApiResponse;
+      if (data.ok && data.state) {
+        setDb(data.state);
+      }
+    } catch {
+      // Ignore transient refresh failure
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/state", { cache: "no-store" })
+      .then((res) => res.json() as Promise<ToolApiResponse>)
+      .then((data) => {
+        if (cancelled) return;
+        if (data.ok && data.state) {
+          setDb(data.state);
+          if (typeof data.latency_ms === "number") {
+            setLatencyMs(data.latency_ms);
+          }
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to fetch bakery state", err);
+      });
+
+    fetch("/api/live-token", { cache: "no-store" })
+      .then(
+        (res) =>
+          res.json() as Promise<{
+            ok: boolean;
+            model?: string;
+            error?: string;
+          }>
+      )
+      .then((data) => {
+        if (cancelled) return;
+        if (data.model) {
+          setActiveModel(data.model);
+        }
+      })
+      .catch(() => {
+        // Ignore initial live-token probe failure
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Build singleton LiveVoiceClient lazily and clean up on unmount
+  useEffect(() => {
+    const client = new LiveVoiceClient({
+      onStateChange: (nextState, errorMessage) => {
+        setConnectionState(nextState);
+        if (nextState === "error") {
+          setConnectionError(errorMessage ?? "Voice connection failed.");
+        } else if (nextState === "connecting" || nextState === "listening") {
+          setConnectionError(null);
+        }
+        if (nextState === "idle" || nextState === "error") {
+          setPttHeld(false);
+          setMicLevel(0);
+        }
+      },
+      onModelConnected: (model) => {
+        setActiveModel(model);
+      },
+      onMicLevel: (level) => {
+        setMicLevel(level);
+      },
+      onBargeIn: (source) => {
+        flashBargeIn();
+        upsertFeedItem({
+          id: makeFeedId(),
+          tool: "barge_in_interrupt",
+          title:
+            source === "voice"
+              ? "Barge-In · Voice Interruption"
+              : "Barge-In · Audio Queue Flushed",
+          summary:
+            "Stopped active assistant speech immediately so staff can speak.",
+          status: "awaiting_confirmation",
+          timestamp: formatTimeNow(),
+        });
+      },
+      onTranscript: (speaker, text) => {
+        upsertFeedItem({
+          id: makeFeedId(),
+          tool: speaker === "user" ? "voice_input" : "voice_output",
+          title:
+            speaker === "user"
+              ? "Staff Voice Transcript"
+              : "Assistant Spoken Reply",
+          summary: text,
+          status: "committed",
+          timestamp: formatTimeNow(),
+        });
+      },
+      onToolCallStart: (call: FunctionCall) => {
+        const feedId = makeFeedId();
+        const toolName = call.name || "bakery_tool";
+        upsertFeedItem({
+          id: feedId,
+          tool: toolName,
+          title: `Live Voice Tool · ${toolName}`,
+          summary: `Executing ${toolName} with ${JSON.stringify(
+            call.args ?? {}
+          )}`,
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+        return feedId;
+      },
+      onToolCallResult: (
+        feedId: string,
+        call: FunctionCall,
+        res: LiveToolApiResponse
+      ) => {
+        const toolName = call.name || "bakery_tool";
+        if (res.state) {
+          setDb(res.state);
+        } else {
+          void refreshState();
+        }
+
+        const result = (res.result ?? {}) as Record<string, unknown>;
+        let status: ActionFeedItem["status"] = res.ok ? "committed" : "blocked";
+        let title = res.ok
+          ? `Voice Tool Completed · ${toolName}`
+          : `Voice Tool Failed · ${toolName}`;
+        let summary = res.error ?? "Completed.";
+
+        if (toolName === "check_stock_and_credit") {
+          if (result.status === "BLOCKED") {
+            status = "blocked";
+            title = `Credit Blocked · ${String(result.buyer_name ?? "")}`;
+            summary = String(result.reason ?? "Blocked by Khata rules.");
+            setActiveTab("retailers");
+          } else if (result.status === "OK") {
+            status = "awaiting_confirmation";
+            title = `Credit Verified · ${String(result.buyer_name ?? "")}`;
+            summary = `${String(result.qty ?? "")} ${String(
+              result.unit ?? "pcs"
+            )} ${String(result.item_name ?? "")} = ₹${Number(
+              result.amount_inr ?? 0
+            ).toLocaleString("en-IN")} (awaiting spoken confirmation).`;
+            setActiveTab("retailers");
+          }
+        } else if (toolName === "request_owner_approval") {
+          status = res.ok ? "awaiting_confirmation" : "blocked";
+          title = "Sent to Owner Approval Queue";
+          summary =
+            "Pending exception added to the Owner Approval Queue card.";
+          setActiveTab("retailers");
+        } else if (toolName === "commit_credit_sale" && res.ok) {
+          setPendingReadback(null);
+          title = "Credit Sale Committed";
+          summary = "Updated Retailers receivable balance, Khata, and Baked Products stock.";
+          setActiveTab("retailers");
+        } else if (toolName === "log_stock_or_payment" && res.ok) {
+          const actionType = String(result.action_type ?? "");
+          if (actionType === "supplier_stock_in") {
+            title = `Raw Stock-In · ${String(result.item_name ?? "")}`;
+            summary = `Added +${String(result.qty ?? "")} ${String(
+              result.unit ?? ""
+            )} from ${String(result.party_name ?? "")}.`;
+            setActiveTab("inventory");
+            setInventorySubTab("raw");
+          } else if (actionType === "baked_batch_in") {
+            title = `Baked Batch Added · ${String(result.item_name ?? "")}`;
+            summary = `Added +${String(result.qty ?? "")} ${String(
+              result.unit ?? ""
+            )} to Baked Products.`;
+            setActiveTab("inventory");
+            setInventorySubTab("baked");
+          } else if (actionType === "counter_collection") {
+            title = "EOD Counter Collection Logged";
+            summary = `Added +₹${Number(
+              result.amount_inr ?? 0
+            ).toLocaleString("en-IN")} Money In to Khata.`;
+            setActiveTab("khata");
+          } else if (
+            actionType === "supplier_payment" ||
+            actionType === "b2b_payment"
+          ) {
+            title = `Payment Logged · ${String(result.party_name ?? "")}`;
+            summary = `Recorded ₹${Number(
+              result.amount_inr ?? 0
+            ).toLocaleString("en-IN")} via ${String(
+              result.mode ?? "UPI"
+            )} in Khata.`;
+            setActiveTab("khata");
+          }
+        } else if (toolName === "log_or_check_utility_bill" && res.ok) {
+          title = "Utility Bills Checked / Updated";
+          summary =
+            result.action === "check"
+              ? `Total due: ₹${Number(
+                  result.total_due_inr ?? 0
+                ).toLocaleString("en-IN")}.`
+              : "Updated utility bill status and Khata.";
+          setActiveTab("bills");
+        } else if (toolName === "undo_last_action" && res.ok) {
+          const rec = result.undone_record as UndoRecord | undefined;
+          title = "Last Action Undone";
+          summary = rec?.summary ?? "Reversed last committed action.";
+        }
+
+        upsertFeedItem({
+          id: feedId,
+          tool: toolName,
+          title,
+          summary,
+          status,
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      },
+      onTelemetry: ({ latencyMs: nextLatency, turnCostInr: nextCost, incrementTurn }) => {
+        if (typeof nextLatency === "number") {
+          setLatencyMs(nextLatency);
+        }
+        if (nextCost) {
+          setTurnCostInr(nextCost);
+        }
+        if (incrementTurn) {
+          setTurnCount((c) => c + 1);
+        }
+      },
+    });
+
+    voiceClientRef.current = client;
+
+    return () => {
+      if (bargeInTimerRef.current) {
+        clearTimeout(bargeInTimerRef.current);
+      }
+      void client.disconnect();
+      voiceClientRef.current = null;
+    };
+  }, [flashBargeIn, refreshState, upsertFeedItem]);
+
+  // Spacebar Push-to-Talk support when connected in Hold-to-Talk mode
+  useEffect(() => {
+    const isConnected =
+      connectionState === "listening" || connectionState === "speaking";
+    if (!isConnected || micMode !== "Hold-to-Talk") return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON") return;
+      e.preventDefault();
+      setPttHeld(true);
+      voiceClientRef.current?.setPushToTalkActive(true);
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      e.preventDefault();
+      setPttHeld(false);
+      voiceClientRef.current?.setPushToTalkActive(false);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+    };
+  }, [connectionState, micMode]);
+
+  const handleMicClick = async () => {
+    const client = voiceClientRef.current;
+    if (!client) return;
+
+    if (
+      connectionState === "listening" ||
+      connectionState === "speaking"
+    ) {
+      await client.disconnect();
+      return;
+    }
+
+    if (connectionState === "connecting") return;
+
+    await client.connect({
+      role,
+      activePromptCard,
+      micMode,
+      rnnoiseActive,
+    });
+  };
+
+  const handleToggleRnnoise = () => {
+    setRnnoiseActive((prev) => {
+      const next = !prev;
+      void voiceClientRef.current?.setNoiseFilter(next);
+      return next;
+    });
+  };
+
+  const handleToggleMicMode = () => {
+    setMicMode((prev) => {
+      const next = prev === "Hands-Free" ? "Hold-to-Talk" : "Hands-Free";
+      setPttHeld(false);
+      voiceClientRef.current?.setMicMode(next);
+      return next;
+    });
+  };
+
+  const handleTriggerBargeIn = () => {
+    voiceClientRef.current?.stopPlayback();
+    flashBargeIn();
+  };
+
+  const callTool = useCallback(
+    async <T extends Record<string, unknown>>(
+      tool: string,
+      args: Record<string, unknown> = {}
+    ): Promise<ToolApiResponse<T>> => {
+      const res = await fetch("/api/tools", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tool, args }),
+      });
+      const data = (await res.json()) as ToolApiResponse<T>;
+      if (typeof data.latency_ms === "number") {
+        setLatencyMs(data.latency_ms);
+      }
+      if (data.state) {
+        setDb(data.state);
+      }
+      return data;
+    },
+    []
+  );
+
+  const handleResetDemo = async () => {
+    setIsResetting(true);
+    try {
+      const res = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reset" }),
+      });
+      const data = (await res.json()) as ToolApiResponse;
+      if (data.ok && data.state) {
+        setDb(data.state);
+        setPendingReadback(null);
+        setBargeInActive(false);
+        setTurnCount(0);
+        if (typeof data.latency_ms === "number") {
+          setLatencyMs(data.latency_ms);
+        }
+        setFeed([
+          {
+            id: makeFeedId(),
+            tool: "reset_demo_data",
+            title: "Demo Database Reset",
+            summary:
+              "Re-seeded Raw Materials, Baked Products, Suppliers, Retailers (Ramesh Cafe 18d overdue), Khata cashbook, and Utility Bills.",
+            status: "committed",
+            latency_ms: data.latency_ms,
+            timestamp: formatTimeNow(),
+          },
+        ]);
+      }
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
+  const handleRunDemoCommand = async (cmd: DemoCommand) => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setActivePromptCard(cmd.promptCard);
+    setTurnCount((c) => c + 1);
+
+    try {
+      if (cmd.id === "ramesh_buns") {
+        const checkId = makeFeedId();
+        upsertFeedItem({
+          id: checkId,
+          tool: "check_stock_and_credit",
+          title: "Checking Credit & Baked Stock · Ramesh Cafe",
+          summary: "Evaluating 50 pcs Buns credit order against Khata rules...",
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+
+        const checkRes = await callTool<{
+          status: "OK" | "BLOCKED";
+          reason?: string;
+          amount_inr: number;
+          overdue_days?: number;
+        }>("check_stock_and_credit", {
+          buyer_name: "Ramesh Cafe",
+          item_name: "Buns",
+          qty: 50,
+        });
+
+        const checkResult = checkRes.result;
+        upsertFeedItem({
+          id: checkId,
+          tool: "check_stock_and_credit",
+          title:
+            checkResult?.status === "BLOCKED"
+              ? "Credit Dispatch Blocked · Ramesh Cafe"
+              : "Credit Check Passed · Ramesh Cafe",
+          summary:
+            checkResult?.reason ??
+            `Amount ₹${checkResult?.amount_inr ?? 750} verified.`,
+          status: checkResult?.status === "BLOCKED" ? "blocked" : "committed",
+          latency_ms: checkRes.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            amount: `₹${checkResult?.amount_inr ?? 750}`,
+            ...(checkResult?.overdue_days !== undefined
+              ? { alert: `${checkResult.overdue_days}d overdue` }
+              : {}),
+          },
+        });
+
+        if (checkResult?.status === "BLOCKED") {
+          const reqId = makeFeedId();
+          upsertFeedItem({
+            id: reqId,
+            tool: "request_owner_approval",
+            title: "Escalating to Owner Approval Queue",
+            summary: "Creating pending exception request for Bakery Owner...",
+            status: "running",
+            timestamp: formatTimeNow(),
+          });
+
+          const appRes = await callTool("request_owner_approval", {
+            buyer_name: "Ramesh Cafe",
+            item_name: "Buns",
+            qty: 50,
+            reason:
+              checkResult.reason ?? "Overdue balance >15-day credit cycle",
+          });
+
+          upsertFeedItem({
+            id: reqId,
+            tool: "request_owner_approval",
+            title: "Sent to Owner Approval Queue",
+            summary:
+              "Ramesh Cafe (50 Buns · ₹750) pinned in Owner Exceptions for Approve / Reject.",
+            status: appRes.ok ? "awaiting_confirmation" : "blocked",
+            latency_ms: appRes.latency_ms,
+            timestamp: formatTimeNow(),
+            meta: { queue: "pending" },
+          });
+          setActiveTab("retailers");
+        }
+      } else if (cmd.id === "ganesh_puffs") {
+        const checkId = makeFeedId();
+        upsertFeedItem({
+          id: checkId,
+          tool: "check_stock_and_credit",
+          title: "Checking Credit & Baked Stock · Ganesh Tea Stall",
+          summary: "Evaluating 30 pcs Paneer Puff credit order...",
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+
+        const checkRes = await callTool<{
+          status: "OK" | "BLOCKED";
+          reason?: string;
+          buyer_name: string;
+          item_name: string;
+          qty: number;
+          unit?: string;
+          unit_price_inr?: number;
+          amount_inr: number;
+          projected_balance_inr?: number;
+        }>("check_stock_and_credit", {
+          buyer_name: "Ganesh Tea Stall",
+          item_name: "Paneer Puff",
+          qty: 30,
+        });
+
+        const r = checkRes.result;
+        if (checkRes.ok && r?.status === "OK") {
+          const spoken = `Confirming ₹${r.amount_inr.toLocaleString(
+            "en-IN"
+          )} credit for ${r.buyer_name}: ${r.qty} ${r.unit ?? "pcs"} ${
+            r.item_name
+          }. New balance to collect will be ₹${(
+            r.projected_balance_inr ?? 0
+          ).toLocaleString("en-IN")}. Say "Confirm" or tap Confirm.`;
+
+          setPendingReadback({
+            id: checkId,
+            buyer_name: r.buyer_name,
+            item_name: r.item_name,
+            qty: r.qty,
+            unit: r.unit ?? "pcs",
+            unit_price_inr: r.unit_price_inr ?? 25,
+            amount_inr: r.amount_inr,
+            projected_balance_inr: r.projected_balance_inr ?? r.amount_inr,
+            spoken_prompt: spoken,
+          });
+
+          upsertFeedItem({
+            id: checkId,
+            tool: "check_stock_and_credit",
+            title: "Read-Back Ready · Ganesh Tea Stall",
+            summary:
+              "Baked stock & credit cycle verified. Awaiting spoken read-back confirmation before committing.",
+            status: "awaiting_confirmation",
+            latency_ms: checkRes.latency_ms,
+            timestamp: formatTimeNow(),
+            meta: {
+              qty: `${r.qty} ${r.unit ?? "pcs"}`,
+              amount: `₹${r.amount_inr.toLocaleString("en-IN")}`,
+            },
+          });
+        } else {
+          upsertFeedItem({
+            id: checkId,
+            tool: "check_stock_and_credit",
+            title: "Dispatch Blocked · Ganesh Tea Stall",
+            summary: r?.reason ?? checkRes.error ?? "Validation failed.",
+            status: "blocked",
+            latency_ms: checkRes.latency_ms,
+            timestamp: formatTimeNow(),
+          });
+        }
+      } else if (cmd.id === "lakshmi_maida") {
+        const feedId = makeFeedId();
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_stock_or_payment",
+          title: "Logging Raw Material Delivery · Sri Lakshmi Traders",
+          summary: "Adding 5 bags Maida 50kg to Raw Materials & Payable...",
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+
+        const res = await callTool<{
+          party_name: string;
+          item_name: string;
+          qty: number;
+          unit: string;
+          new_qty_in_stock: number;
+          added_value_inr: number;
+        }>("log_stock_or_payment", {
+          action_type: "supplier_stock_in",
+          party_name: "Sri Lakshmi Traders",
+          item_or_mode: "Maida 50kg",
+          qty_or_amount: 5,
+        });
+
+        if (res.ok && res.result) {
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_stock_or_payment",
+            title: "Raw Stock-In Committed · Maida 50kg",
+            summary: `Received +${res.result.qty} ${res.result.unit} from ${res.result.party_name}. Raw stock is now ${res.result.new_qty_in_stock} ${res.result.unit}.`,
+            status: "committed",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+            meta: {
+              stock: `${res.result.new_qty_in_stock} ${res.result.unit}`,
+              payable_added: `+₹${res.result.added_value_inr.toLocaleString("en-IN")}`,
+            },
+          });
+          setActiveTab("inventory");
+          setInventorySubTab("raw");
+        } else {
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_stock_or_payment",
+            title: "Stock-In Failed",
+            summary: res.error ?? "Unable to log supplier stock.",
+            status: "blocked",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+          });
+        }
+      } else if (cmd.id === "check_bills") {
+        const feedId = makeFeedId();
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_or_check_utility_bill",
+          title: "Checking Due Utility Bills",
+          summary: "Querying BESCOM, BWSSB, Shop Rent & Fibernet status...",
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+
+        const res = await callTool<{
+          due_bills: { name: string; amount_inr: number; due_date: string }[];
+          total_due_inr: number;
+        }>("log_or_check_utility_bill", {
+          bill_name: "",
+          action: "check",
+        });
+
+        if (res.ok && res.result) {
+          const summaryList = res.result.due_bills
+            .map(
+              (b) =>
+                `${b.name} (₹${b.amount_inr.toLocaleString("en-IN")}, due ${
+                  b.due_date
+                })`
+            )
+            .join(" · ");
+
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_or_check_utility_bill",
+            title: `${res.result.due_bills.length} Utility Bills Due`,
+            summary:
+              summaryList || "All utility bills are paid up to date.",
+            status: "committed",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+            meta: {
+              total_due: `₹${res.result.total_due_inr.toLocaleString("en-IN")}`,
+            },
+          });
+          setActiveTab("bills");
+        }
+      } else if (cmd.id === "eod_counter_sales") {
+        const feedId = makeFeedId();
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_stock_or_payment",
+          title: "Logging EOD Counter Collection",
+          summary: "Recording ₹12,500 walk-in bakery counter sales in Khata...",
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+
+        const res = await callTool<{
+          party_name: string;
+          amount_inr: number;
+          entry: { txn_id: string };
+        }>("log_stock_or_payment", {
+          action_type: "counter_collection",
+          party_name: "Counter Collection",
+          item_or_mode: "Cash",
+          qty_or_amount: 12500,
+        });
+
+        if (res.ok && res.result) {
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_stock_or_payment",
+            title: "EOD Counter Collection Logged",
+            summary: `Added +₹${res.result.amount_inr.toLocaleString(
+              "en-IN"
+            )} Money In to Khata cashbook.`,
+            status: "committed",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+            meta: {
+              txn: res.result.entry.txn_id,
+              amount: `+₹${res.result.amount_inr.toLocaleString("en-IN")}`,
+            },
+          });
+          setActiveTab("khata");
+        } else {
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_stock_or_payment",
+            title: "Counter Collection Failed",
+            summary: res.error ?? "Unable to log counter collection.",
+            status: "blocked",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+          });
+        }
+      } else if (cmd.id === "pay_lakshmi_supplier") {
+        const feedId = makeFeedId();
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_stock_or_payment",
+          title: "Recording Supplier Payment · Sri Lakshmi Traders",
+          summary: "Paying ₹8,000 against payable & logging Khata OUT...",
+          status: "running",
+          timestamp: formatTimeNow(),
+        });
+
+        const res = await callTool<{
+          party_name: string;
+          amount_inr: number;
+          remaining_payable_inr: number;
+          entry: { txn_id: string };
+        }>("log_stock_or_payment", {
+          action_type: "supplier_payment",
+          party_name: "Sri Lakshmi Traders",
+          item_or_mode: "UPI",
+          qty_or_amount: 8000,
+        });
+
+        if (res.ok && res.result) {
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_stock_or_payment",
+            title: `Supplier Paid · ${res.result.party_name}`,
+            summary: `Paid ₹${res.result.amount_inr.toLocaleString(
+              "en-IN"
+            )} via UPI. Remaining payable: ₹${res.result.remaining_payable_inr.toLocaleString(
+              "en-IN"
+            )}.`,
+            status: "committed",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+            meta: {
+              txn: res.result.entry.txn_id,
+              to_pay: `₹${res.result.remaining_payable_inr.toLocaleString(
+                "en-IN"
+              )}`,
+            },
+          });
+          setActiveTab("khata");
+        } else {
+          upsertFeedItem({
+            id: feedId,
+            tool: "log_stock_or_payment",
+            title: "Supplier Payment Failed",
+            summary: res.error ?? "Unable to log supplier payment.",
+            status: "blocked",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+          });
+        }
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleConfirmReadback = async () => {
+    if (!pendingReadback || isBusy) return;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const current = pendingReadback;
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "commit_credit_sale",
+      title: `Committing Credit Sale · ${current.buyer_name}`,
+      summary: `Writing ${current.qty} ${current.unit} ${current.item_name} (₹${current.amount_inr}) to Retailers & Khata...`,
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        entry: { txn_id: string; amount_inr: number };
+        item: { qty_in_stock: number; unit: string };
+        buyer: { current_balance_inr: number };
+      }>("commit_credit_sale", {
+        buyer_name: current.buyer_name,
+        item_name: current.item_name,
+        qty: current.qty,
+      });
+
+      if (res.ok && res.result) {
+        setPendingReadback(null);
+        upsertFeedItem({
+          id: feedId,
+          tool: "commit_credit_sale",
+          title: `Credit Sale Committed · ${current.buyer_name}`,
+          summary: `Logged ₹${res.result.entry.amount_inr.toLocaleString(
+            "en-IN"
+          )}. To collect: ₹${res.result.buyer.current_balance_inr.toLocaleString(
+            "en-IN"
+          )}; baked stock left: ${res.result.item.qty_in_stock} ${
+            res.result.item.unit
+          }.`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            txn: res.result.entry.txn_id,
+            to_collect: `₹${res.result.buyer.current_balance_inr.toLocaleString(
+              "en-IN"
+            )}`,
+          },
+        });
+        setActiveTab("retailers");
+      } else {
+        upsertFeedItem({
+          id: feedId,
+          tool: "commit_credit_sale",
+          title: "Commit Failed",
+          summary: res.error ?? "Unable to commit credit sale.",
+          status: "blocked",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCancelReadback = () => {
+    if (!pendingReadback) return;
+    const cancelled = pendingReadback;
+    setPendingReadback(null);
+    upsertFeedItem({
+      id: makeFeedId(),
+      tool: "spoken_readback_cancelled",
+      title: `Read-Back Cancelled · ${cancelled.buyer_name}`,
+      summary: `Aborted ${cancelled.qty} ${cancelled.unit} ${cancelled.item_name} (₹${cancelled.amount_inr}) before committing.`,
+      status: "blocked",
+      timestamp: formatTimeNow(),
+    });
+  };
+
+  const handleResolveApproval = async (
+    request: ApprovalRequest,
+    decision: "approved" | "rejected"
+  ) => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "resolve_approval",
+      title: `${decision === "approved" ? "Approving" : "Rejecting"} · ${
+        request.buyer_name
+      }`,
+      summary:
+        decision === "approved"
+          ? "Owner override granted — committing credit sale and updating Baked Products & Khata..."
+          : "Marking exception request as rejected...",
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        request: ApprovalRequest;
+        entry: { txn_id: string; amount_inr: number } | null;
+      }>("resolve_approval", {
+        request_id: request.request_id,
+        decision,
+      });
+
+      if (res.ok && res.result) {
+        upsertFeedItem({
+          id: feedId,
+          tool:
+            decision === "approved"
+              ? "commit_credit_sale"
+              : "resolve_approval",
+          title:
+            decision === "approved"
+              ? `Owner Approved & Committed · ${request.buyer_name}`
+              : `Owner Rejected · ${request.buyer_name}`,
+          summary:
+            decision === "approved"
+              ? `Committed ${request.qty} ${request.item_name} (₹${request.amount_inr.toLocaleString(
+                  "en-IN"
+                )}) to Retailers & Khata, and deducted Baked Products stock.`
+              : `Rejected ${request.qty} ${request.item_name} credit request.`,
+          status: decision === "approved" ? "committed" : "blocked",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: res.result.entry
+            ? { txn: res.result.entry.txn_id }
+            : { status: "rejected" },
+        });
+      } else {
+        upsertFeedItem({
+          id: feedId,
+          tool: "resolve_approval",
+          title: "Approval Resolution Failed",
+          summary: res.error ?? "Unable to resolve request.",
+          status: "blocked",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleUndoLastAction = async () => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "undo_last_action",
+      title: "Undoing Last Action",
+      summary: "Reversing inventory, payables/receivables, and Khata entry...",
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        undone_record: UndoRecord;
+        undone_entry: { txn_id: string; amount_inr: number } | null;
+      }>("undo_last_action");
+
+      if (res.ok && res.result) {
+        const rec = res.result.undone_record;
+        upsertFeedItem({
+          id: feedId,
+          tool: "undo_last_action",
+          title: "Last Action Undone",
+          summary: rec.summary,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            kind: rec.kind,
+            ...(rec.txn_id ? { reversed_txn: rec.txn_id } : {}),
+            ...(rec.amount_inr
+              ? { amount: `₹${rec.amount_inr.toLocaleString("en-IN")}` }
+              : {}),
+          },
+        });
+      } else {
+        upsertFeedItem({
+          id: feedId,
+          tool: "undo_last_action",
+          title: "Nothing to Undo",
+          summary: res.error ?? "No committed actions remain to undo.",
+          status: "blocked",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePayBill = async (billName: string) => {
+    if (isBusy) return;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    try {
+      const res = await callTool<{
+        bill: { name: string; amount_inr: number };
+      }>("log_or_check_utility_bill", {
+        bill_name: billName,
+        action: "pay",
+      });
+
+      if (res.ok && res.result) {
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_or_check_utility_bill",
+          title: `Utility Bill Paid · ${res.result.bill.name}`,
+          summary: `Marked ₹${res.result.bill.amount_inr.toLocaleString(
+            "en-IN"
+          )} as paid and logged Money Out in Khata.`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const pendingApprovalCount =
+    db?.approval_queue.filter((r) => r.status === "pending").length ?? 0;
+
+  const canUndo =
+    (db?.undo_stack?.length ?? 0) > 0 ||
+    (db?.khata_entries.some((e) => e.status === "committed") ?? false);
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA] pb-16">
+      <TopHeader
+        role={role}
+        onRoleChange={setRole}
+        onResetDemo={handleResetDemo}
+        isResetting={isResetting}
+        pendingApprovalCount={pendingApprovalCount}
+      />
+
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+          {/* Left Column: Voice Console Card */}
+          <div className="lg:col-span-4">
+            <VoiceConsoleCard
+              role={role}
+              connectionState={connectionState}
+              connectionError={connectionError}
+              micLevel={micLevel}
+              pttHeld={pttHeld}
+              onMicClick={() => void handleMicClick()}
+              onPttStart={() => {
+                setPttHeld(true);
+                voiceClientRef.current?.setPushToTalkActive(true);
+              }}
+              onPttEnd={() => {
+                setPttHeld(false);
+                voiceClientRef.current?.setPushToTalkActive(false);
+              }}
+              onDisconnect={() => void voiceClientRef.current?.disconnect()}
+              rnnoiseActive={rnnoiseActive}
+              onToggleRnnoise={handleToggleRnnoise}
+              micMode={micMode}
+              onToggleMicMode={handleToggleMicMode}
+              activePromptCard={activePromptCard}
+              onSelectPromptCard={setActivePromptCard}
+              bargeInActive={bargeInActive}
+              onTriggerBargeIn={handleTriggerBargeIn}
+              isBusy={isBusy}
+              onRunDemoCommand={handleRunDemoCommand}
+            />
+          </div>
+
+          {/* Center Column: Live Agent Action Feed */}
+          <div className="lg:col-span-4">
+            <ActionFeedColumn
+              feed={feed}
+              pendingReadback={pendingReadback}
+              onConfirmReadback={handleConfirmReadback}
+              onCancelReadback={handleCancelReadback}
+              onUndoLastAction={handleUndoLastAction}
+              isBusy={isBusy}
+              canUndo={canUndo}
+            />
+          </div>
+
+          {/* Right Column: Owner Exceptions & 5-Tab Live Registers */}
+          <div className="lg:col-span-4">
+            <RegistersColumn
+              db={db}
+              role={role}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              inventorySubTab={inventorySubTab}
+              onInventorySubTabChange={setInventorySubTab}
+              onResolveApproval={handleResolveApproval}
+              onPayBill={handlePayBill}
+              isBusy={isBusy}
+            />
+          </div>
+        </div>
+      </main>
+
+      <BottomTelemetryBar
+        latencyMs={latencyMs}
+        activeModel={activeModel}
+        turnCostInr={turnCostInr}
+        turnCount={turnCount}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,722 @@
+"use client";
+
+import { useState } from "react";
+import {
+  AlertOctagon,
+  Check,
+  X,
+  Package,
+  Truck,
+  Store,
+  BookOpen,
+  Receipt,
+  Phone,
+  AlertTriangle,
+  CheckCircle2,
+  Flame,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Tag,
+} from "lucide-react";
+import type {
+  ApprovalRequest,
+  BakeryDatabase,
+  InventorySubTab,
+  KhataEntry,
+  KhataFilter,
+  RegisterTab,
+  UserRole,
+} from "@/types/bakery";
+
+interface RegistersColumnProps {
+  db: BakeryDatabase | null;
+  role: UserRole;
+  activeTab: RegisterTab;
+  onTabChange: (tab: RegisterTab) => void;
+  inventorySubTab: InventorySubTab;
+  onInventorySubTabChange: (sub: InventorySubTab) => void;
+  onResolveApproval: (
+    request: ApprovalRequest,
+    decision: "approved" | "rejected"
+  ) => void;
+  onPayBill: (billName: string) => void;
+  isBusy: boolean;
+}
+
+function getOverdueDays(oldestUnpaidDate: string, balanceInr: number): number {
+  if (balanceInr <= 0 || !oldestUnpaidDate) return 0;
+  const diff = Date.now() - new Date(oldestUnpaidDate).getTime();
+  return Math.max(0, Math.floor(diff / 86400000));
+}
+
+function isCashFlowEntry(entry: KhataEntry): boolean {
+  return entry.category !== "retailer_credit_sale";
+}
+
+export function RegistersColumn({
+  db,
+  role,
+  activeTab,
+  onTabChange,
+  inventorySubTab,
+  onInventorySubTabChange,
+  onResolveApproval,
+  onPayBill,
+  isBusy,
+}: RegistersColumnProps) {
+  const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
+
+  const pendingApprovals =
+    db?.approval_queue.filter((req) => req.status === "pending") ?? [];
+
+  const overdueRetailerCount =
+    db?.retailers.filter(
+      (b) =>
+        getOverdueDays(b.oldest_unpaid_date, b.current_balance_inr) >
+        b.credit_cycle_days
+    ).length ?? 0;
+
+  const tabs: {
+    id: RegisterTab;
+    label: string;
+    icon: typeof Package;
+    redBadge?: number;
+  }[] = [
+    { id: "inventory", label: "Inventory", icon: Package },
+    { id: "suppliers", label: "Suppliers", icon: Truck },
+    {
+      id: "retailers",
+      label: "Retailers",
+      icon: Store,
+      redBadge: overdueRetailerCount > 0 ? overdueRetailerCount : undefined,
+    },
+    { id: "khata", label: "Khata", icon: BookOpen },
+    { id: "bills", label: "Bills", icon: Receipt },
+  ];
+
+  // Khata Cashflow Calculations (committed cash entries only; credit sales are non-cash)
+  const committedEntries =
+    db?.khata_entries.filter((e) => e.status === "committed") ?? [];
+  const moneyIn = committedEntries
+    .filter((e) => isCashFlowEntry(e) && e.direction === "in")
+    .reduce((sum, e) => sum + e.amount_inr, 0);
+  const moneyOut = committedEntries
+    .filter((e) => isCashFlowEntry(e) && e.direction === "out")
+    .reduce((sum, e) => sum + e.amount_inr, 0);
+  const netCashflow = moneyIn - moneyOut;
+
+  const filteredKhata = [...(db?.khata_entries ?? [])]
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )
+    .filter((entry) => {
+      if (khataFilter === "retailers_in") {
+        return entry.category === "retailer_payment";
+      }
+      if (khataFilter === "counter_sales") {
+        return entry.category === "counter_collection";
+      }
+      if (khataFilter === "suppliers_out") {
+        return entry.category === "supplier_payment";
+      }
+      return true;
+    });
+
+  return (
+    <section className="flex flex-col gap-4">
+      {/* Pinned Soft-Red Owner Approval Queue Card */}
+      {pendingApprovals.length > 0 && (
+        <div className="rounded-2xl border border-[#FAD2CF] bg-[#FCE8E6]/75 p-4 shadow-2xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#D93025] text-white">
+                <AlertOctagon className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[#D93025]">
+                  Owner Approval Queue
+                </h2>
+                <p className="text-[11px] text-[#A50E0E]">
+                  {pendingApprovals.length} blocked dispatch{" "}
+                  {pendingApprovals.length === 1 ? "request" : "requests"}{" "}
+                  awaiting owner decision
+                </p>
+              </div>
+            </div>
+            {role === "Dispatch Staff" && (
+              <span className="rounded-full bg-[#FFFFFF] px-2.5 py-0.5 text-[10px] font-medium text-[#D93025] ring-1 ring-[#FAD2CF]">
+                Owner Sign-Off
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-col gap-2.5">
+            {pendingApprovals.map((req) => (
+              <div
+                key={req.request_id}
+                className="rounded-xl border border-[#FAD2CF] bg-[#FFFFFF] p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#202124]">
+                      {req.buyer_name} · {req.qty} {req.item_name}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[#D93025]">
+                      {req.reason}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs font-semibold text-[#202124]">
+                    ₹{req.amount_inr.toLocaleString("en-IN")}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onResolveApproval(req, "rejected")}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#D93025] bg-[#FFFFFF] px-3 py-1 text-xs font-medium text-[#D93025] transition-colors hover:bg-[#FCE8E6] disabled:opacity-50 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onResolveApproval(req, "approved")}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#1E8E3E] px-3.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#187734] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Approve
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Live Bakery Registers Card with 5-Column Zero-Scrollbar Tab Bar */}
+      <div className="rounded-2xl border border-[#E8EAED] bg-[#FFFFFF] shadow-2xs overflow-hidden">
+        <div className="border-b border-[#E8EAED] px-3 pt-3">
+          <div className="flex items-center justify-between px-1 pb-2">
+            <h2 className="text-sm font-semibold text-[#202124]">
+              Live Bakery Registers
+            </h2>
+            <span className="text-[11px] text-[#5F6368]">
+              Firestore-ready
+            </span>
+          </div>
+
+          <div
+            className="grid grid-cols-5 overflow-x-hidden"
+            role="tablist"
+            aria-label="Live Bakery Registers Tabs"
+          >
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => onTabChange(tab.id)}
+                  className={`relative flex flex-col items-center justify-center gap-1 px-1 py-2 text-center transition-colors cursor-pointer ${
+                    isActive
+                      ? "text-[#1A73E8]"
+                      : "text-[#5F6368] hover:text-[#202124]"
+                  }`}
+                >
+                  <div className="relative flex items-center justify-center">
+                    <Icon className="h-4 w-4" />
+                    {tab.redBadge !== undefined && (
+                      <span className="absolute -right-2.5 -top-1.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[#D93025] px-1 text-[9px] font-bold leading-none text-white">
+                        {tab.redBadge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-medium leading-tight truncate max-w-full">
+                    {tab.label}
+                  </span>
+                  {isActive && (
+                    <span className="absolute inset-x-1.5 bottom-0 h-[2.5px] rounded-t-full bg-[#1A73E8]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Tab Content */}
+        <div className="p-4">
+          {!db ? (
+            <div className="py-10 text-center text-xs text-[#5F6368]">
+              Loading live bakery registers...
+            </div>
+          ) : activeTab === "inventory" ? (
+            <div className="flex flex-col gap-3">
+              {/* Prominent Two-Pill Segmented Toggle */}
+              <div className="grid grid-cols-2 gap-1 rounded-full border border-[#E8EAED] bg-[#F8F9FA] p-1">
+                <button
+                  type="button"
+                  onClick={() => onInventorySubTabChange("raw")}
+                  className={`rounded-full py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                    inventorySubTab === "raw"
+                      ? "bg-[#FFFFFF] text-[#1A73E8] shadow-2xs ring-1 ring-[#D2E3FC]"
+                      : "text-[#5F6368] hover:text-[#202124]"
+                  }`}
+                >
+                  Raw Materials ({db.raw_materials.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInventorySubTabChange("baked")}
+                  className={`rounded-full py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                    inventorySubTab === "baked"
+                      ? "bg-[#FFFFFF] text-[#1A73E8] shadow-2xs ring-1 ring-[#D2E3FC]"
+                      : "text-[#5F6368] hover:text-[#202124]"
+                  }`}
+                >
+                  Baked Products ({db.baked_products.length})
+                </button>
+              </div>
+
+              {inventorySubTab === "raw" ? (
+                <div className="flex flex-col gap-2">
+                  {db.raw_materials.map((item) => {
+                    const needsReorder =
+                      item.qty_in_stock <= item.low_stock_threshold;
+                    return (
+                      <div
+                        key={item.item_id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-3 ${
+                          needsReorder
+                            ? "border-[#FAD29C] bg-[#FEF7E0]/60"
+                            : "border-[#E8EAED] bg-[#F8F9FA]/60"
+                        }`}
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-[#202124]">
+                            {item.name}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-medium text-[#202124]">
+                            Buy ₹{item.purchase_cost_inr.toLocaleString("en-IN")}{" "}
+                            / {item.unit}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#5F6368]">
+                            Supplier: {item.preferred_supplier} · Min{" "}
+                            {item.low_stock_threshold} {item.unit}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="font-mono text-xs font-semibold text-[#202124]">
+                            {item.qty_in_stock} {item.unit}
+                          </span>
+                          {needsReorder ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-2 py-0.5 text-[10px] font-semibold text-[#D93025] ring-1 ring-[#FAD2CF]">
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              Reorder Needed
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
+                              Stock Healthy
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {db.baked_products.map((item) => {
+                    const bakeTrigger =
+                      item.qty_in_stock <= item.batch_trigger_threshold;
+                    return (
+                      <div
+                        key={item.item_id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-3 ${
+                          bakeTrigger
+                            ? "border-[#D2E3FC] bg-[#E8F0FE]/45"
+                            : "border-[#E8EAED] bg-[#F8F9FA]/60"
+                        }`}
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-[#202124]">
+                            {item.name}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-medium text-[#202124]">
+                            Sell ₹{item.selling_price_inr.toLocaleString("en-IN")}{" "}
+                            / {item.unit}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#5F6368]">
+                            Batch trigger: ≤ {item.batch_trigger_threshold}{" "}
+                            {item.unit}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="font-mono text-xs font-semibold text-[#202124]">
+                            {item.qty_in_stock} {item.unit}
+                          </span>
+                          {bakeTrigger ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F0FE] px-2 py-0.5 text-[10px] font-semibold text-[#1A73E8] ring-1 ring-[#D2E3FC]">
+                              <Flame className="h-2.5 w-2.5" />
+                              Selling Fast • Bake Batch
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
+                              Ready to Sell
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : activeTab === "suppliers" ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#5F6368]">
+                <span>Payables • Money to Give</span>
+                <span className="font-mono font-semibold text-[#D93025]">
+                  Total: ₹
+                  {db.suppliers
+                    .reduce((s, x) => s + x.pending_payable_inr, 0)
+                    .toLocaleString("en-IN")}
+                </span>
+              </div>
+
+              {db.suppliers.map((sup) => {
+                const hasPayable = sup.pending_payable_inr > 0;
+                return (
+                  <div
+                    key={sup.supplier_id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/60 p-3"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-[#202124]">
+                        {sup.name}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#5F6368]">
+                        {sup.items_supplied}
+                      </div>
+                      <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#1A73E8]">
+                        <Phone className="h-3 w-3" />
+                        {sup.phone}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2.5 py-1 font-mono text-xs font-bold ${
+                          hasPayable
+                            ? "bg-[#FCE8E6] text-[#D93025]"
+                            : "bg-[#E6F4EA] text-[#1E8E3E]"
+                        }`}
+                      >
+                        To Pay: ₹
+                        {sup.pending_payable_inr.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : activeTab === "retailers" ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#5F6368]">
+                <span>Receivables • Money to Take (15-Day Cycle)</span>
+                <span className="font-mono font-semibold text-[#1A73E8]">
+                  Total: ₹
+                  {db.retailers
+                    .reduce((s, x) => s + x.current_balance_inr, 0)
+                    .toLocaleString("en-IN")}
+                </span>
+              </div>
+
+              {db.retailers.map((buyer) => {
+                const overdueDays = getOverdueDays(
+                  buyer.oldest_unpaid_date,
+                  buyer.current_balance_inr
+                );
+                const isOverdue =
+                  buyer.current_balance_inr > 0 &&
+                  overdueDays > buyer.credit_cycle_days;
+                const pct = Math.min(
+                  100,
+                  Math.round(
+                    (buyer.current_balance_inr / buyer.credit_limit_inr) * 100
+                  )
+                );
+
+                return (
+                  <div
+                    key={buyer.buyer_id}
+                    className={`rounded-xl border p-3 ${
+                      isOverdue
+                        ? "border-[#FAD2CF] bg-[#FCE8E6]/35"
+                        : "border-[#E8EAED] bg-[#F8F9FA]/60"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[#202124]">
+                            {buyer.name}
+                          </span>
+                          {isOverdue ? (
+                            <span className="inline-flex items-center rounded-full bg-[#FCE8E6] px-2 py-0.5 text-[10px] font-semibold text-[#D93025]">
+                              {overdueDays}d Overdue (&gt;{buyer.credit_cycle_days}d)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
+                              {overdueDays}d · Within Cycle
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 text-[11px] text-[#5F6368]">
+                          Limit: ₹{buyer.credit_limit_inr.toLocaleString("en-IN")}{" "}
+                          ({pct}% used)
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] font-medium text-[#5F6368]">
+                          To Collect
+                        </div>
+                        <div className="font-mono text-xs font-bold text-[#202124]">
+                          ₹{buyer.current_balance_inr.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E8EAED]">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          isOverdue
+                            ? "bg-[#D93025]"
+                            : pct > 80
+                            ? "bg-[#F9AB00]"
+                            : "bg-[#1E8E3E]"
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : activeTab === "khata" ? (
+            <div className="flex flex-col gap-3">
+              {/* Top 3-Card Mini Summary Bar */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-xl border border-[#CEEAD6] bg-[#E6F4EA]/55 px-2.5 py-2">
+                  <div className="text-[10px] font-medium text-[#1E8E3E]">
+                    Money In
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[#1E8E3E]">
+                    +₹{moneyIn.toLocaleString("en-IN")}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#FAD2CF] bg-[#FCE8E6]/55 px-2.5 py-2">
+                  <div className="text-[10px] font-medium text-[#D93025]">
+                    Money Out
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[#D93025]">
+                    -₹{moneyOut.toLocaleString("en-IN")}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#D2E3FC] bg-[#E8F0FE]/60 px-2.5 py-2">
+                  <div className="text-[10px] font-medium text-[#1A73E8]">
+                    Net Cashflow
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-[#1A73E8]">
+                    {netCashflow >= 0 ? "+" : "-"}₹
+                    {Math.abs(netCashflow).toLocaleString("en-IN")}
+                  </div>
+                </div>
+              </div>
+
+              {/* Filter Chips */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "retailers_in", label: "Retailers In" },
+                    { id: "counter_sales", label: "Counter Sales" },
+                    { id: "suppliers_out", label: "Suppliers Out" },
+                  ] as const
+                ).map((chip) => {
+                  const active = khataFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setKhataFilter(chip.id)}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[#1A73E8] text-white"
+                          : "bg-[#F8F9FA] text-[#5F6368] border border-[#E8EAED] hover:text-[#202124]"
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Chronological Ledger List */}
+              <div className="flex flex-col gap-2 max-h-72 overflow-y-auto pr-0.5">
+                {filteredKhata.map((entry) => {
+                  const isCreditSale =
+                    entry.category === "retailer_credit_sale";
+                  const isUndone = entry.status === "undone";
+                  const isIncoming =
+                    !isCreditSale && entry.direction === "in";
+
+                  return (
+                    <div
+                      key={entry.txn_id}
+                      className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 ${
+                        isUndone
+                          ? "border-[#E8EAED] bg-[#F1F3F4]/70 opacity-65"
+                          : "border-[#E8EAED] bg-[#F8F9FA]/60"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {isCreditSale ? (
+                          <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#F1F3F4] text-[#5F6368]">
+                            <Tag className="h-3.5 w-3.5" />
+                          </div>
+                        ) : isIncoming ? (
+                          <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#E6F4EA] text-[#1E8E3E]">
+                            <ArrowDownLeft className="h-3.5 w-3.5" />
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#FCE8E6] text-[#D93025]">
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                          </div>
+                        )}
+
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-xs font-semibold text-[#202124] ${
+                                isUndone ? "line-through" : ""
+                              }`}
+                            >
+                              {entry.party_name}
+                            </span>
+                            {isCreditSale && (
+                              <span className="rounded-full bg-[#F1F3F4] px-2 py-0.2 text-[10px] font-medium text-[#5F6368]">
+                                Credit Sale
+                              </span>
+                            )}
+                            {isUndone && (
+                              <span className="rounded bg-[#FCE8E6] px-1.5 py-0.2 text-[9px] font-semibold text-[#D93025]">
+                                UNDONE
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[#5F6368] truncate">
+                            {entry.description}
+                          </p>
+                          <div className="mt-1 flex items-center gap-2 text-[10px] text-[#5F6368]">
+                            <span className="rounded bg-[#FFFFFF] px-1.5 py-0.2 ring-1 ring-[#E8EAED]">
+                              {entry.payment_mode}
+                            </span>
+                            <span>
+                              {new Date(entry.created_at).toLocaleDateString(
+                                "en-IN",
+                                { day: "2-digit", month: "short" }
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span
+                          className={`font-mono text-xs font-bold ${
+                            isUndone
+                              ? "text-[#5F6368] line-through"
+                              : isCreditSale
+                              ? "text-[#5F6368]"
+                              : isIncoming
+                              ? "text-[#1E8E3E]"
+                              : "text-[#D93025]"
+                          }`}
+                        >
+                          {isCreditSale ? "" : isIncoming ? "+" : "-"}₹
+                          {entry.amount_inr.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              {db.utility_bills.map((bill) => {
+                const isDue = bill.status === "due";
+                return (
+                  <div
+                    key={bill.bill_id}
+                    className={`flex items-center justify-between gap-2 rounded-xl border p-3 ${
+                      isDue
+                        ? "border-[#FAD29C] bg-[#FEF7E0]/45"
+                        : "border-[#E8EAED] bg-[#F8F9FA]/60"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-[#202124]">
+                          {bill.name}
+                        </span>
+                        {isDue ? (
+                          <span className="rounded-full bg-[#FCE8E6] px-2 py-0.5 text-[10px] font-semibold text-[#D93025]">
+                            Due
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                            Paid
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[#5F6368]">
+                        Due date: {bill.due_date}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-[#202124]">
+                        ₹{bill.amount_inr.toLocaleString("en-IN")}
+                      </span>
+                      {isDue && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onPayBill(bill.name)}
+                          className="rounded-full border border-[#CEEAD6] bg-[#E6F4EA] px-2.5 py-1 text-[11px] font-medium text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          Mark Paid
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
