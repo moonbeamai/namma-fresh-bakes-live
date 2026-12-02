@@ -251,7 +251,76 @@ export function BakeryDashboard() {
           : `Voice Tool Failed · ${toolName}`;
         let summary = res.error ?? "Completed.";
 
-        if (toolName === "check_stock_and_credit") {
+        if (toolName === "getInventoryStatus" && res.ok) {
+          const items = Array.isArray(result.items)
+            ? (result.items as {
+                name?: string;
+                category?: string;
+                qty_in_stock?: number;
+                unit?: string;
+              }[])
+            : [];
+          const query = result.query ? String(result.query) : "All Stock";
+          title = `Inventory Lookup · ${query}`;
+          summary =
+            items.length > 0
+              ? items
+                  .slice(0, 4)
+                  .map(
+                    (i) =>
+                      `${String(i.name ?? "")}: ${String(
+                        i.qty_in_stock ?? 0
+                      )} ${String(i.unit ?? "")}`
+                  )
+                  .join(" · ") + (items.length > 4 ? ` (+${items.length - 4} more)` : "")
+              : `No inventory item matched "${query}".`;
+          setActiveTab("inventory");
+          if (items.length === 1 && items[0].category === "baked_product") {
+            setInventorySubTab("baked");
+          } else if (items.length === 1 && items[0].category === "raw_material") {
+            setInventorySubTab("raw");
+          }
+        } else if (toolName === "getPartyBalance" && res.ok) {
+          const parties = Array.isArray(result.parties)
+            ? (result.parties as {
+                name?: string;
+                role?: string;
+                pending_balance_inr?: number;
+              }[])
+            : [];
+          const query = result.query ? String(result.query) : "All Parties";
+          title = `Party Balance · ${query}`;
+          summary =
+            parties.length > 0
+              ? parties
+                  .slice(0, 3)
+                  .map(
+                    (p) =>
+                      `${String(p.name ?? "")}: ₹${Number(
+                        p.pending_balance_inr ?? 0
+                      ).toLocaleString("en-IN")} (${
+                        p.role === "supplier" ? "To Pay" : "To Collect"
+                      })`
+                  )
+                  .join(" · ")
+              : `No retailer or supplier matched "${query}".`;
+          if (parties.length > 0) {
+            setActiveTab(
+              parties[0].role === "supplier" ? "suppliers" : "retailers"
+            );
+          }
+        } else if (toolName === "getPendingPaymentsSummary" && res.ok) {
+          const rec = Number(result.total_receivables_inr ?? 0);
+          const pay = Number(result.total_payables_inr ?? 0);
+          const bills = Number(result.total_unpaid_bills_inr ?? 0);
+          title = "Pending Payments Summary";
+          summary = `To Collect: ₹${rec.toLocaleString(
+            "en-IN"
+          )} · To Pay Suppliers: ₹${pay.toLocaleString(
+            "en-IN"
+          )} · Due Bills: ₹${bills.toLocaleString("en-IN")}.`;
+          setActiveTab("khata");
+        } else if (toolName === "check_stock_and_credit") {
           if (result.status === "BLOCKED") {
             status = "blocked";
             title = `Credit Blocked · ${String(result.buyer_name ?? "")}`;

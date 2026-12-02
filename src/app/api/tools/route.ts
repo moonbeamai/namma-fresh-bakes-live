@@ -3,6 +3,9 @@ import {
   checkStockAndCredit,
   commitCreditSale,
   getBakeryState,
+  getInventoryStatus,
+  getPartyBalance,
+  getPendingPaymentsSummary,
   logOrCheckUtilityBill,
   logStockOrPayment,
   requestOwnerApproval,
@@ -56,6 +59,34 @@ export async function POST(request: Request) {
     }
 
     switch (tool) {
+      case "getInventoryStatus": {
+        const itemName = str(args, "item_name");
+        const outcome = await getInventoryStatus(itemName || undefined);
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getPartyBalance": {
+        const partyName = str(args, "party_name");
+        const rawRole = str(args, "role");
+        const role =
+          rawRole === "retailer" || rawRole === "supplier"
+            ? rawRole
+            : undefined;
+        const outcome = await getPartyBalance(partyName || undefined, role);
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getPendingPaymentsSummary": {
+        const outcome = await getPendingPaymentsSummary();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
       case "check_stock_and_credit": {
         const buyerName = str(args, "buyer_name");
         const itemName = str(args, "item_name");

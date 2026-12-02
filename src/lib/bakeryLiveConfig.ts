@@ -13,6 +13,51 @@ export function resolveGeminiLiveModel(): string {
 
 export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
+    name: "getInventoryStatus",
+    description:
+      "Read-only query of live Cloud Firestore inventory across both Raw Materials (e.g., Maida 50kg, Nandini Ghee, Sunflower Oil, Sugar) and Baked Products (e.g., Buns, Paneer Puff, Dilpasand). Supports case-insensitive partial matching; omit item_name to list all stock items.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        item_name: {
+          type: Type.STRING,
+          description:
+            "Optional partial or full item name (e.g. 'maida', 'paneer puff', 'ghee'). Omit to return all raw materials and baked products.",
+        },
+      },
+    },
+  },
+  {
+    name: "getPartyBalance",
+    description:
+      "Read-only query of live Cloud Firestore balances for retailers (money to receive) and suppliers (money to pay), including ₹0 balances and recent khata entries.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        party_name: {
+          type: Type.STRING,
+          description:
+            "Optional partial or full retailer or supplier name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Lakshmi Traders'). Omit to list all parties.",
+        },
+        role: {
+          type: Type.STRING,
+          enum: ["retailer", "supplier"],
+          description:
+            "Optional filter to restrict lookup to 'retailer' (receivables) or 'supplier' (payables).",
+        },
+      },
+    },
+  },
+  {
+    name: "getPendingPaymentsSummary",
+    description:
+      "Read-only query returning total receivables across all retailers (with overdue highlights), total payables across all suppliers, and all unpaid/due utility bills.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
     name: "check_stock_and_credit",
     description:
       "Checks baked product stock, >15-day overdue rules, and credit limit for a retailer credit order. Must always be called before commit_credit_sale. Only baked products can be sold on B2B credit.",
@@ -187,6 +232,11 @@ export function buildBakerySystemInstruction(
     `- Utility Bills: "BESCOM Electricity", "BWSSB Water", "Shop Rent", "ACT Fibernet".`,
     ``,
     `STRICT WORKFLOW GUARDRAILS:`,
+    `0. Read-Only Inquiries (Stock, Balances, Payables, Receivables, Bills):`,
+    `   - Whenever the user asks about stock levels (e.g. "How much maida is left?", "Paneer puff stock eshtu ide?"), invoke getInventoryStatus immediately.`,
+    `   - Whenever the user asks what a specific retailer owes or what we owe a supplier (e.g. "Ramesh Cafe balance eshtu?", "How much do we owe Sri Lakshmi Traders?"), invoke getPartyBalance immediately.`,
+    `   - Whenever the user asks for an overall summary of pending receivables, supplier payables, or unpaid bills (e.g. "Who owes us money?", "What payments or bills are pending?"), invoke getPendingPaymentsSummary (or log_or_check_utility_bill with action="check") immediately.`,
+    `   - NEVER refuse a read-only question and NEVER tell the user they must log a transaction first. Answer directly from live Firestore results.`,
     `1. Retailer Credit Orders: ALWAYS call check_stock_and_credit(buyer_name, item_name, qty) FIRST.`,
     `   - If status is "BLOCKED" due to >15-day overdue balance or credit limit exceeded: NEVER call commit_credit_sale. Immediately call request_owner_approval(buyer_name, item_name, qty, reason), announce clearly why it is blocked, and tell staff the Owner Approval Card is now live.`,
     `   - If status is "BLOCKED" because a Raw Material was requested for sale or stock is insufficient: explain clearly and do NOT commit.`,

@@ -692,6 +692,198 @@ function findByName<T extends { name: string }>(items: T[], query: string): T | 
   );
 }
 
+function findAllByName<T extends { name: string }>(items: T[], query: string): T[] {
+  const qNorm = normalizeText(query);
+  if (!qNorm) return items;
+  const qSing = qNorm.split(" ").map(singularize).join(" ");
+  const qTokens = qSing.split(" ").filter(Boolean);
+
+  const exact = items.filter((item) => {
+    const n = normalizeText(item.name);
+    const nSing = n.split(" ").map(singularize).join(" ");
+    return n === qNorm || n === qSing || nSing === qSing;
+  });
+  if (exact.length > 0) return exact;
+
+  return items.filter((item) => {
+    const n = normalizeText(item.name);
+    const nSing = n.split(" ").map(singularize).join(" ");
+    if (n.includes(qNorm) || qNorm.includes(n) || n.includes(qSing) || nSing.includes(qSing)) {
+      return true;
+    }
+    return qTokens.every((tok) => n.includes(tok) || nSing.includes(tok));
+  });
+}
+
+export async function getInventoryStatus(itemName?: string) {
+  const db = await getBakeryState();
+
+  const rawItems = db.raw_materials.map((item) => ({
+    item_id: item.item_id,
+    name: item.name,
+    category: "raw_material" as const,
+    unit: item.unit,
+    qty_in_stock: item.qty_in_stock,
+    purchase_cost_inr: item.purchase_cost_inr,
+    low_stock_threshold: item.low_stock_threshold,
+    preferred_supplier: item.preferred_supplier,
+    needs_reorder: item.qty_in_stock <= item.low_stock_threshold,
+  }));
+
+  const bakedItems = db.baked_products.map((item) => ({
+    item_id: item.item_id,
+    name: item.name,
+    category: "baked_product" as const,
+    unit: item.unit,
+    qty_in_stock: item.qty_in_stock,
+    selling_price_inr: item.selling_price_inr,
+    batch_trigger_threshold: item.batch_trigger_threshold,
+    bake_batch_recommended: item.qty_in_stock <= item.batch_trigger_threshold,
+  }));
+
+  const allItems = [...rawItems, ...bakedItems];
+  const query = itemName?.trim() ?? "";
+
+  if (!query) {
+    return {
+      matched: true,
+      query: null,
+      count: allItems.length,
+      raw_materials: rawItems,
+      baked_products: bakedItems,
+      items: allItems,
+      state: db,
+    };
+  }
+
+  const matchedItems = findAllByName(allItems, query);
+  return {
+    matched: matchedItems.length > 0,
+    query,
+    count: matchedItems.length,
+    items: matchedItems,
+    ...(matchedItems.length === 0
+      ? { available_items: allItems.map((i) => i.name) }
+      : {}),
+    state: db,
+  };
+}
+
+export async function getPartyBalance(
+  partyName?: string,
+  role?: "retailer" | "supplier"
+) {
+  const db = await getBakeryState();
+
+  const retailerParties = db.retailers.map((r) => {
+    const overdueDays = computeOverdueDays(r.oldest_unpaid_date, r.current_balance_inr);
+    const isOverdue = r.current_balance_inr > 0 && overdueDays > r.credit_cycle_days;
+    return {
+      party_id: r.buyer_id,
+      name: r.name,
+      role: "retailer" as const,
+      relation: "receivable_to_take" as const,
+      pending_balance_inr: r.current_balance_inr,
+      credit_limit_inr: r.credit_limit_inr,
+      credit_cycle_days: r.credit_cycle_days,
+      overdue_days: overdueDays,
+      is_overdue: isOverdue,
+      oldest_unpaid_date: r.oldest_unpaid_date,
+    };
+  });
+
+  const supplierParties = db.suppliers.map((s) => ({
+    party_id: s.supplier_id,
+    name: s.name,
+    role: "supplier" as const,
+    relation: "payable_to_give" as const,
+    pending_balance_inr: s.pending_payable_inr,
+    items_supplied: s.items_supplied,
+    phone: s.phone,
+  }));
+
+  const pool =
+    role === "retailer"
+      ? retailerParties
+      : role === "supplier"
+      ? supplierParties
+      : [...retailerParties, ...supplierParties];
+
+  const query = partyName?.trim() ?? "";
+  const matchedParties = query ? findAllByName(pool, query) : pool;
+
+  const matchedNames = new Set(matchedParties.map((p) => normalizeText(p.name)));
+  const recentKhata = [...db.khata_entries]
+    .filter((k) => k.status === "committed")
+    .filter((k) => !query || matchedNames.has(normalizeText(k.party_name)))
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 6);
+
+  return {
+    matched: matchedParties.length > 0,
+    query: query || null,
+    role: role ?? "all",
+    count: matchedParties.length,
+    parties: matchedParties,
+    recent_khata_entries: recentKhata,
+    ...(matchedParties.length === 0
+      ? { available_parties: pool.map((p) => `${p.name} (${p.role})`) }
+      : {}),
+    state: db,
+  };
+}
+
+export async function getPendingPaymentsSummary() {
+  const db = await getBakeryState();
+
+  const retailers = db.retailers.map((r) => {
+    const overdueDays = computeOverdueDays(r.oldest_unpaid_date, r.current_balance_inr);
+    return {
+      buyer_id: r.buyer_id,
+      name: r.name,
+      current_balance_inr: r.current_balance_inr,
+      credit_limit_inr: r.credit_limit_inr,
+      credit_cycle_days: r.credit_cycle_days,
+      overdue_days: overdueDays,
+      is_overdue: r.current_balance_inr > 0 && overdueDays > r.credit_cycle_days,
+    };
+  });
+
+  const suppliers = db.suppliers.map((s) => ({
+    supplier_id: s.supplier_id,
+    name: s.name,
+    pending_payable_inr: s.pending_payable_inr,
+    items_supplied: s.items_supplied,
+  }));
+
+  const unpaidUtilityBills = db.utility_bills.filter((b) => b.status === "due");
+
+  const totalReceivablesInr = retailers.reduce(
+    (sum, r) => sum + r.current_balance_inr,
+    0
+  );
+  const totalPayablesInr = suppliers.reduce(
+    (sum, s) => sum + s.pending_payable_inr,
+    0
+  );
+  const totalUnpaidBillsInr = unpaidUtilityBills.reduce(
+    (sum, b) => sum + b.amount_inr,
+    0
+  );
+
+  return {
+    total_receivables_inr: totalReceivablesInr,
+    overdue_retailers: retailers.filter((r) => r.is_overdue),
+    retailers,
+    total_payables_inr: totalPayablesInr,
+    suppliers,
+    unpaid_utility_bills: unpaidUtilityBills,
+    total_unpaid_bills_inr: totalUnpaidBillsInr,
+    net_receivable_minus_payable_inr: totalReceivablesInr - totalPayablesInr,
+    state: db,
+  };
+}
+
 export function computeOverdueDays(oldestUnpaidDate: string, currentBalanceInr: number): number {
   if (currentBalanceInr <= 0 || !oldestUnpaidDate) return 0;
   const diffMs = Date.now() - new Date(oldestUnpaidDate).getTime();
