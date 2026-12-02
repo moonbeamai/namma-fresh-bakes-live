@@ -466,14 +466,45 @@ export class LiveVoiceClient {
       for (const call of message.toolCall.functionCalls) {
         const feedId = this.callbacks.onToolCallStart(call);
         const start = performance.now();
+        const rawArgs = (call.args as Record<string, unknown>) ?? {};
+        let toolName = call.name || "";
+        let toolArgs: Record<string, unknown> = rawArgs;
+
+        switch (call.name) {
+          case "listAllInventory":
+            toolName = "listAllInventory";
+            toolArgs = {};
+            break;
+          case "checkItemStock":
+            toolName = "checkItemStock";
+            toolArgs = {
+              itemName: rawArgs.itemName ?? rawArgs.item_name ?? "",
+            };
+            break;
+          case "checkPartyBalance":
+            toolName = "checkPartyBalance";
+            toolArgs = {
+              partyName: rawArgs.partyName ?? rawArgs.party_name ?? "",
+            };
+            break;
+          case "getFinancialOverview":
+            toolName = "getFinancialOverview";
+            toolArgs = {};
+            break;
+          default:
+            toolName = call.name || "";
+            toolArgs = rawArgs;
+            break;
+        }
+
         let apiRes: LiveToolApiResponse;
         try {
           const res = await fetch("/api/tools", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              tool: call.name,
-              args: (call.args as Record<string, unknown>) ?? {},
+              tool: toolName,
+              args: toolArgs,
             }),
           });
           apiRes = (await res.json()) as LiveToolApiResponse;

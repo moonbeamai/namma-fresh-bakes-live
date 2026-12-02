@@ -662,8 +662,40 @@ export async function resetBakeryState(): Promise<BakeryDatabase> {
   });
 }
 
+const KANNADA_ALIASES: [RegExp, string][] = [
+  [/ಮೈದಾ|ಮೈದ/g, "maida"],
+  [/ತುಪ್ಪ|ಘೀ/g, "ghee"],
+  [/ಸೂರ್ಯಕಾಂತಿ|ಎಣ್ಣೆ|ಆಯಿಲ್/g, "sunflower oil"],
+  [/ಸಕ್ಕರೆ|ಶುಗರ್/g, "sugar"],
+  [/ಬನ್ಸ್|ಬನ್/g, "buns"],
+  [/ಪನ್ನೀರ್\s*ಪಫ್|ಪಫ್/g, "paneer puff"],
+  [/ದಿಲ್\s*ಪಸಂದ್|ದಿಲ್ಪಸಂದ್/g, "dilpasand"],
+  [/ರಮೇಶ್|ರಮೇಶ/g, "ramesh"],
+  [/ಗಣೇಶ್|ಗಣೇಶ/g, "ganesh"],
+  [/ಶ್ರೀ\s*ಸಾಯಿ|ಸಾಯಿ/g, "sri sai"],
+  [/ಶ್ರೀ\s*ಲಕ್ಷ್ಮಿ|ಲಕ್ಷ್ಮಿ/g, "sri lakshmi"],
+  [/ನಂದಿನಿ/g, "nandini"],
+  [/ಮೆಟ್ರೋ/g, "metro"],
+  [/ಬೆಸ್ಕಾಂ/g, "bescom"],
+  [/ಬಾಡಿಗೆ|ರೆಂಟ್/g, "shop rent"],
+  [/ನೀರು|ಜಲಮಂಡಳಿ/g, "bwssb"],
+  [/ಫೈಬರ್|ಇಂಟರ್ನೆಟ್/g, "act fibernet"],
+];
+
+function applyKannadaAliases(value: string): string {
+  let out = value;
+  for (const [pattern, replacement] of KANNADA_ALIASES) {
+    out = out.replace(pattern, ` ${replacement} `);
+  }
+  return out;
+}
+
 function normalizeText(value: string): string {
-  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return applyKannadaAliases(value)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 }
 
 function singularize(word: string): string {

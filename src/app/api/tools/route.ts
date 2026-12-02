@@ -59,6 +59,41 @@ export async function POST(request: Request) {
     }
 
     switch (tool) {
+      case "listAllInventory": {
+        const outcome = await getInventoryStatus(undefined);
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "checkItemStock": {
+        const itemName = str(args, "itemName") || str(args, "item_name");
+        const outcome = await getInventoryStatus(itemName || undefined);
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "checkPartyBalance": {
+        const partyName = str(args, "partyName") || str(args, "party_name");
+        const rawRole = str(args, "role");
+        const role =
+          rawRole === "retailer" || rawRole === "supplier"
+            ? rawRole
+            : undefined;
+        const outcome = await getPartyBalance(partyName || undefined, role);
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getFinancialOverview": {
+        const outcome = await getPendingPaymentsSummary();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
       case "getInventoryStatus": {
         const itemName = str(args, "item_name");
         const outcome = await getInventoryStatus(itemName || undefined);

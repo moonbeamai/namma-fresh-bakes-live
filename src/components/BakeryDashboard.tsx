@@ -251,7 +251,12 @@ export function BakeryDashboard() {
           : `Voice Tool Failed · ${toolName}`;
         let summary = res.error ?? "Completed.";
 
-        if (toolName === "getInventoryStatus" && res.ok) {
+        if (
+          (toolName === "listAllInventory" ||
+            toolName === "checkItemStock" ||
+            toolName === "getInventoryStatus") &&
+          res.ok
+        ) {
           const items = Array.isArray(result.items)
             ? (result.items as {
                 name?: string;
@@ -261,7 +266,10 @@ export function BakeryDashboard() {
               }[])
             : [];
           const query = result.query ? String(result.query) : "All Stock";
-          title = `Inventory Lookup · ${query}`;
+          title =
+            toolName === "listAllInventory"
+              ? `All Inventory (${items.length} items)`
+              : `Item Stock · ${query}`;
           summary =
             items.length > 0
               ? items
@@ -280,7 +288,10 @@ export function BakeryDashboard() {
           } else if (items.length === 1 && items[0].category === "raw_material") {
             setInventorySubTab("raw");
           }
-        } else if (toolName === "getPartyBalance" && res.ok) {
+        } else if (
+          (toolName === "checkPartyBalance" || toolName === "getPartyBalance") &&
+          res.ok
+        ) {
           const parties = Array.isArray(result.parties)
             ? (result.parties as {
                 name?: string;
@@ -309,11 +320,15 @@ export function BakeryDashboard() {
               parties[0].role === "supplier" ? "suppliers" : "retailers"
             );
           }
-        } else if (toolName === "getPendingPaymentsSummary" && res.ok) {
+        } else if (
+          (toolName === "getFinancialOverview" ||
+            toolName === "getPendingPaymentsSummary") &&
+          res.ok
+        ) {
           const rec = Number(result.total_receivables_inr ?? 0);
           const pay = Number(result.total_payables_inr ?? 0);
           const bills = Number(result.total_unpaid_bills_inr ?? 0);
-          title = "Pending Payments Summary";
+          title = "Financial Overview";
           summary = `To Collect: ₹${rec.toLocaleString(
             "en-IN"
           )} · To Pay Suppliers: ₹${pay.toLocaleString(

@@ -13,54 +13,51 @@ export function resolveGeminiLiveModel(): string {
 
 export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
-    name: "getInventoryStatus",
+    name: "listAllInventory",
     description:
-      "Read-only query of live Cloud Firestore inventory across both Raw Materials (e.g., Maida 50kg, Nandini Ghee, Sunflower Oil, Sugar) and Baked Products (e.g., Buns, Paneer Puff, Dilpasand). Supports case-insensitive partial matching; omit item_name to list all stock items.",
+      "Fetches and returns all items from Cloud Firestore raw_materials and baked_products with their exact quantities and units.",
+  },
+  {
+    name: "checkItemStock",
+    description:
+      "Performs a case-insensitive / partial match across Cloud Firestore raw_materials and baked_products (supporting English and Kannada transliterations like 'maida' or 'ಮೈದಾ') and returns the exact current stock and unit.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        item_name: {
+        itemName: {
           type: Type.STRING,
           description:
-            "Optional partial or full item name (e.g. 'maida', 'paneer puff', 'ghee'). Omit to return all raw materials and baked products.",
+            "Item name to look up across raw materials and baked products (e.g. 'maida', 'sugar', 'ghee', 'buns', 'paneer puff', 'dilpasand', or Kannada 'ಮೈದಾ').",
         },
       },
+      required: ["itemName"],
     },
   },
   {
-    name: "getPartyBalance",
+    name: "checkPartyBalance",
     description:
-      "Read-only query of live Cloud Firestore balances for retailers (money to receive) and suppliers (money to pay), including ₹0 balances and recent khata entries.",
+      "Queries Cloud Firestore retailers, suppliers, and khata entries to return the exact pending receivable or payable balance for a party (even if ₹0).",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        party_name: {
+        partyName: {
           type: Type.STRING,
           description:
-            "Optional partial or full retailer or supplier name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Lakshmi Traders'). Omit to list all parties.",
-        },
-        role: {
-          type: Type.STRING,
-          enum: ["retailer", "supplier"],
-          description:
-            "Optional filter to restrict lookup to 'retailer' (receivables) or 'supplier' (payables).",
+            "Retailer or supplier name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Sai Caterers', 'Sri Lakshmi Traders', 'KMF Nandini Depot', 'Metro Cash & Carry').",
         },
       },
+      required: ["partyName"],
     },
   },
   {
-    name: "getPendingPaymentsSummary",
+    name: "getFinancialOverview",
     description:
-      "Read-only query returning total receivables across all retailers (with overdue highlights), total payables across all suppliers, and all unpaid/due utility bills.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
+      "Returns total receivables to be collected from retailers, total payables owed to suppliers, and all unpaid utility bills.",
   },
   {
     name: "check_stock_and_credit",
     description:
-      "Checks baked product stock, >15-day overdue rules, and credit limit for a retailer credit order. Must always be called before commit_credit_sale. Only baked products can be sold on B2B credit.",
+      "Validates a new retailer B2B credit order before committing: checks baked product quantity, >15-day overdue rules, and credit limit. Always call before commit_credit_sale.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -199,10 +196,6 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     name: "undo_last_action",
     description:
       "Reverses the latest committed credit sale, stock update, or Khata cashbook entry and restores inventory and balances.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
   },
 ];
 
@@ -220,31 +213,35 @@ export function buildBakerySystemInstruction(
     `You are the crisp, warm Bengaluru bakery operations voice assistant for "Namma Fresh Bakes".`,
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
-    `LANGUAGE & TONE:`,
-    `- Understand natural Indian English and Kanglish seamlessly (examples: "Ramesh Cafe-ge 50 buns credit", "5 bags maida bandide", "BESCOM bill eshtu ide", "EOD counter cash 12,500", "Sri Lakshmi Traders-ge 8,000 kottidini").`,
-    `- Keep spoken replies very concise (1-2 short sentences) suited for a busy Bengaluru bakery counter.`,
+    `CAPABILITIES:`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, and check any retailer or supplier balance at any time using listAllInventory, checkItemStock, checkPartyBalance, and getFinancialOverview.`,
+    `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
-    `KNOWN MASTER RECORDS (match these exact names when calling tools):`,
-    `- Raw Materials (buy/stock-in ONLY, never sold on B2B credit): "Maida 50kg", "Nandini Ghee 15kg Tin", "Sunflower Oil 15L", "Sugar 50kg".`,
-    `- Baked Products (sold to retailers & counter): "Buns", "Paneer Puff", "Dilpasand".`,
+    `STRICT LANGUAGE MIRRORING & TONE:`,
+    `- When the user speaks Kannada or Kanglish (e.g., "Maida stock eshtu ide?", "Ramesh Cafe-ge 50 buns credit", "Ella inventory list heli"), ALWAYS reply in natural Bengaluru Kannada.`,
+    `- When the user speaks English (e.g., "List all inventory", "How much maida is left?", "What is Ramesh Cafe's balance?"), ALWAYS reply in crisp Indian English.`,
+    `- Keep spoken replies concise (1-3 short sentences) suited for a busy bakery counter.`,
+    ``,
+    `KNOWN MASTER RECORDS (match these names when calling tools):`,
+    `- Raw Materials: "Maida 50kg", "Nandini Ghee 15kg Tin", "Sunflower Oil 15L", "Sugar 50kg".`,
+    `- Baked Products: "Buns", "Paneer Puff", "Dilpasand".`,
     `- Suppliers (Payables): "Sri Lakshmi Traders", "KMF Nandini Depot", "Metro Cash & Carry".`,
     `- Retailers (Receivables, 15-day credit cycle): "Ramesh Cafe", "Ganesh Tea Stall", "Sri Sai Caterers".`,
     `- Utility Bills: "BESCOM Electricity", "BWSSB Water", "Shop Rent", "ACT Fibernet".`,
     ``,
-    `STRICT WORKFLOW GUARDRAILS:`,
-    `0. Read-Only Inquiries (Stock, Balances, Payables, Receivables, Bills):`,
-    `   - Whenever the user asks about stock levels (e.g. "How much maida is left?", "Paneer puff stock eshtu ide?"), invoke getInventoryStatus immediately.`,
-    `   - Whenever the user asks what a specific retailer owes or what we owe a supplier (e.g. "Ramesh Cafe balance eshtu?", "How much do we owe Sri Lakshmi Traders?"), invoke getPartyBalance immediately.`,
-    `   - Whenever the user asks for an overall summary of pending receivables, supplier payables, or unpaid bills (e.g. "Who owes us money?", "What payments or bills are pending?"), invoke getPendingPaymentsSummary (or log_or_check_utility_bill with action="check") immediately.`,
-    `   - NEVER refuse a read-only question and NEVER tell the user they must log a transaction first. Answer directly from live Firestore results.`,
-    `1. Retailer Credit Orders: ALWAYS call check_stock_and_credit(buyer_name, item_name, qty) FIRST.`,
+    `TOOL SELECTION RULES:`,
+    `1. Read-Only Questions (ALWAYS execute immediately without asking for confirmation):`,
+    `   - Full inventory list -> call listAllInventory().`,
+    `   - Specific item stock (e.g. "maida", "ಮೈದಾ", "buns", "ghee", "sugar") -> call checkItemStock(itemName).`,
+    `   - Specific retailer or supplier balance -> call checkPartyBalance(partyName).`,
+    `   - Total pending receivables, supplier payables, or due bills overview -> call getFinancialOverview() (or log_or_check_utility_bill(bill_name="", action="check") for bill details).`,
+    `2. New Retailer Credit Orders:`,
+    `   - ALWAYS call check_stock_and_credit(buyer_name, item_name, qty) FIRST.`,
     `   - If status is "BLOCKED" due to >15-day overdue balance or credit limit exceeded: NEVER call commit_credit_sale. Immediately call request_owner_approval(buyer_name, item_name, qty, reason), announce clearly why it is blocked, and tell staff the Owner Approval Card is now live.`,
-    `   - If status is "BLOCKED" because a Raw Material was requested for sale or stock is insufficient: explain clearly and do NOT commit.`,
-    `   - If status is "OK": perform a short spoken read-back with the exact ₹ total and new balance, and ask "Confirm?" BEFORE calling commit_credit_sale. Only call commit_credit_sale after the user confirms (e.g., "yes", "confirm", "haudu", "ok").`,
-    `2. Raw Material Stock-In, Baked Batches, Supplier/Retailer Payments & EOD Counter Sales:`,
-    `   - Read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless the user has already explicitly confirmed the exact details.`,
-    `   - Remember: supplier deliveries only update Raw Materials; credit sales only deduct Baked Products.`,
-    `3. Utility Bills & Undo:`,
-    `   - Use log_or_check_utility_bill for bill inquiries or marking bills paid, and undo_last_action when staff asks to undo/cancel the last entry.`,
+    `   - If status is "OK": perform a short spoken read-back with the exact ₹ total and new balance, and ask for confirmation BEFORE calling commit_credit_sale.`,
+    `3. Stock-In, Baked Batches, Payments & Counter Sales:`,
+    `   - Read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless the user already confirmed the exact details.`,
+    `4. Undo & Bill Payments:`,
+    `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
   ].join("\n");
 }
