@@ -18,6 +18,7 @@ import {
   WhatsAppNudgeModal,
   type WhatsAppNudgeModalTarget,
 } from "@/components/WhatsAppNudgeModal";
+import { DailyPulseModal } from "@/components/DailyPulseModal";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
   LiveVoiceClient,
@@ -97,6 +98,7 @@ export function BakeryDashboard() {
     useState<ScannedBillDocType>("supplier_challan");
   const [nudgeTarget, setNudgeTarget] =
     useState<WhatsAppNudgeModalTarget | null>(null);
+  const [dailyPulseOpen, setDailyPulseOpen] = useState(false);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [activeModel, setActiveModel] = useState<string>(
     process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL?.trim() || "gemini-3.8-live"
@@ -353,6 +355,25 @@ export function BakeryDashboard() {
             "en-IN"
           )} · Due Bills: ₹${bills.toLocaleString("en-IN")}.`;
           setActiveTab("khata");
+        } else if (toolName === "getDailyProfitAndCashflowPulse" && res.ok) {
+          const sales = Number(result.todaysGrossSalesInr ?? 0);
+          const collected = Number(result.cashCollectedTodayInr ?? 0);
+          const outflows = Number(result.todaysOutflowsInr ?? 0);
+          const net = Number(result.netDailyCashflowInr ?? 0);
+          const margin = Number(result.estimatedGrossMarginInr ?? 0);
+          const marginPct = Number(result.estimatedGrossMarginPct ?? 0);
+          title = "Owner Daily Profit & Cashflow Pulse";
+          summary = `Today Sales: ₹${sales.toLocaleString(
+            "en-IN"
+          )} · Collected: ₹${collected.toLocaleString(
+            "en-IN"
+          )} · Outflows: ₹${outflows.toLocaleString(
+            "en-IN"
+          )} · Net Flow: ${net >= 0 ? "+" : "-"}₹${Math.abs(net).toLocaleString(
+            "en-IN"
+          )} · Est. Margin: ₹${margin.toLocaleString("en-IN")} (${marginPct}%).`;
+          setActiveTab("khata");
+          setDailyPulseOpen(true);
         } else if (toolName === "captureOvernightOrder" && res.ok) {
           const order = result.order as OvernightOrder | undefined;
           title = `Overnight Order Queued · ${order?.retailerName ?? ""}`;
@@ -1547,6 +1568,7 @@ export function BakeryDashboard() {
         onRoleChange={setRole}
         onResetDemo={handleResetDemo}
         onOpenScanner={() => handleOpenScanner("supplier_challan")}
+        onOpenDailyPulse={() => setDailyPulseOpen(true)}
         isResetting={isResetting}
         pendingApprovalCount={pendingApprovalCount}
       />
@@ -1619,6 +1641,7 @@ export function BakeryDashboard() {
               onPayBill={handlePayBill}
               onOpenScanner={handleOpenScanner}
               onOpenWhatsAppNudge={handleOpenWhatsAppNudge}
+              onOpenDailyPulse={() => setDailyPulseOpen(true)}
               isBusy={isBusy}
             />
           </div>
@@ -1645,6 +1668,21 @@ export function BakeryDashboard() {
           isBusy={isBusy}
           onClose={() => setNudgeTarget(null)}
           onSaveContact={handleSaveRetailerContact}
+        />
+      )}
+
+      {dailyPulseOpen && (
+        <DailyPulseModal
+          db={db}
+          liveConnected={
+            connectionState === "listening" || connectionState === "speaking"
+          }
+          onClose={() => setDailyPulseOpen(false)}
+          onSpeakWithGeminiLive={(spokenSummaryEn) =>
+            voiceClientRef.current?.sendTextPrompt(
+              `Please summarize and read aloud today's Daily Profit & Cashflow Pulse cleanly based on these live numbers: ${spokenSummaryEn}`
+            ) ?? false
+          }
         />
       )}
 

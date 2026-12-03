@@ -8,10 +8,18 @@ import {
   type NudgeLanguage,
   type WhatsAppKhataNudgeResult,
 } from "@/lib/whatsappNudge";
+import {
+  computeDailyProfitAndCashflowPulse,
+  type DailyProfitAndCashflowPulse,
+  type DailyWorkingCapitalSnapshot,
+} from "@/lib/dailyPulse";
 
 export {
   buildWhatsAppKhataNudge,
+  computeDailyProfitAndCashflowPulse,
   type BuildWhatsAppKhataNudgeInput,
+  type DailyProfitAndCashflowPulse,
+  type DailyWorkingCapitalSnapshot,
   type NudgeLanguage,
   type WhatsAppKhataNudgeResult,
 };
@@ -3817,4 +3825,17 @@ export async function updateRetailerContact(
     await writeLocalDatabase(db);
     return { retailer, state: db };
   });
+}
+
+// ============================================================================
+// Owner Daily Profit & Cashflow Pulse
+// ============================================================================
+
+export async function getDailyProfitAndCashflowPulse() {
+  const state = await getBakeryState();
+  const pulse = computeDailyProfitAndCashflowPulse(state);
+  return {
+    ...pulse,
+    state,
+  };
 }

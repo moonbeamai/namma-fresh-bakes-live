@@ -6,6 +6,7 @@ import {
   commitScannedBill,
   dispatchOvernightOrders,
   getBakeryState,
+  getDailyProfitAndCashflowPulse,
   getInventoryStatus,
   getMorningBriefing,
   getPartyBalance,
@@ -240,6 +241,13 @@ export async function POST(request: Request) {
 
       case "getFinancialOverview": {
         const outcome = await getPendingPaymentsSummary();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getDailyProfitAndCashflowPulse": {
+        const outcome = await getDailyProfitAndCashflowPulse();
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });

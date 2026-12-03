@@ -1,6 +1,6 @@
 "use client";
 
-import { RotateCcw, Store, ShieldCheck, Headset, ScanLine } from "lucide-react";
+import { RotateCcw, Store, ShieldCheck, Headset, ScanLine, Activity } from "lucide-react";
 import type { UserRole } from "@/types/bakery";
 
 interface TopHeaderProps {
@@ -8,6 +8,7 @@ interface TopHeaderProps {
   onRoleChange: (role: UserRole) => void;
   onResetDemo: () => void;
   onOpenScanner: () => void;
+  onOpenDailyPulse: () => void;
   isResetting: boolean;
   pendingApprovalCount: number;
 }
@@ -17,6 +18,7 @@ export function TopHeader({
   onRoleChange,
   onResetDemo,
   onOpenScanner,
+  onOpenDailyPulse,
   isResetting,
   pendingApprovalCount,
 }: TopHeaderProps) {
@@ -89,6 +91,15 @@ export function TopHeader({
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenDailyPulse}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#CEEAD6] bg-[#E6F4EA] px-3.5 py-1.5 text-xs font-semibold text-[#1E8E3E] transition-colors hover:bg-[#CEEAD6]/70 cursor-pointer"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            Daily Pulse
+          </button>
 
           <button
             type="button"

@@ -401,6 +401,21 @@ export class LiveVoiceClient {
     }
   }
 
+  sendTextPrompt(text: string): boolean {
+    if (!this.session || !text.trim()) return false;
+    try {
+      this.lastUserActivityAt = performance.now();
+      this.awaitingFirstReplyChunk = true;
+      this.session.sendClientContent({
+        turns: [{ role: "user", parts: [{ text: text.trim() }] }],
+        turnComplete: true,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async setNoiseFilter(enabled: boolean): Promise<void> {
     this.rnnoiseActive = enabled;
     this.workletNode?.port.postMessage({
@@ -489,6 +504,10 @@ export class LiveVoiceClient {
             break;
           case "getFinancialOverview":
             toolName = "getFinancialOverview";
+            toolArgs = {};
+            break;
+          case "getDailyProfitAndCashflowPulse":
+            toolName = "getDailyProfitAndCashflowPulse";
             toolArgs = {};
             break;
           case "captureOvernightOrder":

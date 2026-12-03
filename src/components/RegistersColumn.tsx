@@ -19,7 +19,9 @@ import {
   Tag,
   ScanLine,
   MessageCircle,
+  Activity,
 } from "lucide-react";
+import { computeDailyProfitAndCashflowPulse } from "@/lib/dailyPulse";
 import type {
   ApprovalRequest,
   BakeryDatabase,
@@ -48,6 +50,7 @@ interface RegistersColumnProps {
   onPayBill: (billName: string) => void;
   onOpenScanner: (defaultDocType?: ScannedBillDocType) => void;
   onOpenWhatsAppNudge: (retailer: Retailer) => void;
+  onOpenDailyPulse: () => void;
   isBusy: boolean;
 }
 
@@ -73,6 +76,7 @@ export function RegistersColumn({
   onPayBill,
   onOpenScanner,
   onOpenWhatsAppNudge,
+  onOpenDailyPulse,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -580,6 +584,68 @@ export function RegistersColumn({
             </div>
           ) : activeTab === "khata" ? (
             <div className="flex flex-col gap-3">
+              {/* Today's Profit & Cashflow Pulse Strip */}
+              {(() => {
+                const pulse = computeDailyProfitAndCashflowPulse(db);
+                return (
+                  <div className="rounded-xl border border-[#D2E3FC] bg-[#F8F9FA] px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Activity className="h-3.5 w-3.5 text-[#1A73E8]" />
+                        <span className="text-[11px] font-semibold text-[#202124]">
+                          Today&apos;s Pulse
+                        </span>
+                        <span className="text-[10px] text-[#5F6368]">
+                          ({pulse.todaysTxnCount} today)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onOpenDailyPulse}
+                        className="rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-2.5 py-0.5 text-[10px] font-semibold text-[#1A73E8] hover:bg-[#E8F0FE] cursor-pointer"
+                      >
+                        Full Pulse
+                      </button>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 text-[10px]">
+                      <div>
+                        <span className="text-[#5F6368]">Sales</span>
+                        <div className="font-mono font-semibold text-[#202124]">
+                          ₹{pulse.todaysGrossSalesInr.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-[#5F6368]">Collected</span>
+                        <div className="font-mono font-semibold text-[#1E8E3E]">
+                          +₹{pulse.cashCollectedTodayInr.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-[#5F6368]">Outflows</span>
+                        <div className="font-mono font-semibold text-[#D93025]">
+                          -₹{pulse.todaysOutflowsInr.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                      <div>
+                        <span className="text-[#5F6368]">Net Flow</span>
+                        <div
+                          className={`font-mono font-semibold ${
+                            pulse.netDailyCashflowInr < 0
+                              ? "text-[#D93025]"
+                              : "text-[#1A73E8]"
+                          }`}
+                        >
+                          {pulse.netDailyCashflowInr >= 0 ? "+" : "-"}₹
+                          {Math.abs(pulse.netDailyCashflowInr).toLocaleString(
+                            "en-IN"
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Top 3-Card Mini Summary Bar */}
               <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-xl border border-[#CEEAD6] bg-[#E6F4EA]/55 px-2.5 py-2">
