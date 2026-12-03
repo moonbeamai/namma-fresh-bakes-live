@@ -6,6 +6,7 @@ import type {
   KhataDirection,
   KhataEntry,
   KhataPaymentMode,
+  NudgeLanguage,
   OvernightOrder,
   OvernightOrderItem,
   OvernightOrderSource,
@@ -20,6 +21,7 @@ import type {
   Supplier,
   UndoRecord,
   UtilityBill,
+  WhatsAppKhataNudgeResult,
 } from "@/lib/bakeryStore";
 
 export type {
@@ -30,6 +32,7 @@ export type {
   KhataDirection,
   KhataEntry,
   KhataPaymentMode,
+  NudgeLanguage,
   OvernightOrder,
   OvernightOrderItem,
   OvernightOrderSource,
@@ -44,6 +47,7 @@ export type {
   Supplier,
   UndoRecord,
   UtilityBill,
+  WhatsAppKhataNudgeResult,
 };
 
 export type UserRole = "Dispatch Staff" | "Bakery Owner";

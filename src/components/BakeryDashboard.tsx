@@ -14,6 +14,10 @@ import {
   BillScannerModal,
   type BillCommitPayload,
 } from "@/components/BillScannerModal";
+import {
+  WhatsAppNudgeModal,
+  type WhatsAppNudgeModalTarget,
+} from "@/components/WhatsAppNudgeModal";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
   LiveVoiceClient,
@@ -26,10 +30,12 @@ import type {
   BakeryDatabase,
   InventorySubTab,
   MicMode,
+  NudgeLanguage,
   OvernightOrder,
   PendingReadback,
   PromptCardType,
   RegisterTab,
+  Retailer,
   ScannedBillDocType,
   StorageBackend,
   UndoRecord,
@@ -89,6 +95,8 @@ export function BakeryDashboard() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerDefaultType, setScannerDefaultType] =
     useState<ScannedBillDocType>("supplier_challan");
+  const [nudgeTarget, setNudgeTarget] =
+    useState<WhatsAppNudgeModalTarget | null>(null);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [activeModel, setActiveModel] = useState<string>(
     process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL?.trim() || "gemini-3.8-live"
@@ -459,6 +467,34 @@ export function BakeryDashboard() {
           const rec = result.undone_record as UndoRecord | undefined;
           title = "Last Action Undone";
           summary = rec?.summary ?? "Reversed last committed action.";
+        } else if (toolName === "prepareWhatsAppNudge" && res.ok) {
+          const retailerName = String(result.retailerName ?? "");
+          const buyerId = String(result.buyerId ?? "");
+          const balanceInr = Number(result.balanceInr ?? 0);
+          const phone = String(result.phone ?? "");
+          const recentItemsSummary = String(result.recentItemsSummary ?? "");
+          const langRaw = String(result.language ?? "kn");
+          const language: NudgeLanguage =
+            langRaw === "hi" || langRaw === "en" ? langRaw : "kn";
+          const initialMessage = String(result.message ?? "");
+
+          title = `WhatsApp Nudge Ready · ${retailerName}`;
+          summary = `Prepared ${
+            language === "kn" ? "Kannada" : language === "hi" ? "Hindi" : "English"
+          } Khata reminder for ₹${balanceInr.toLocaleString(
+            "en-IN"
+          )} and opened preview modal.`;
+          setActiveTab("retailers");
+          setNudgeTarget({
+            buyerId,
+            retailerName,
+            balanceInr,
+            phone,
+            recentItemsSummary,
+            language,
+            initialMessage,
+            openedAt: Date.now(),
+          });
         }
 
         upsertFeedItem({
@@ -1368,6 +1404,40 @@ export function BakeryDashboard() {
     setScannerOpen(true);
   };
 
+  const handleOpenWhatsAppNudge = (retailer: Retailer) => {
+    const latestSale = [...(db?.khata_entries ?? [])]
+      .filter(
+        (e) =>
+          e.status === "committed" &&
+          e.category === "retailer_credit_sale" &&
+          e.party_name.toLowerCase() === retailer.name.toLowerCase()
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      )[0];
+
+    setNudgeTarget({
+      buyerId: retailer.buyer_id,
+      retailerName: retailer.name,
+      balanceInr: retailer.current_balance_inr,
+      phone: retailer.phone ?? "",
+      recentItemsSummary: latestSale?.description ?? "",
+      language: retailer.preferredLanguage ?? "kn",
+      openedAt: Date.now(),
+    });
+  };
+
+  const handleSaveRetailerContact = async (payload: {
+    buyerId: string;
+    partyName: string;
+    phone: string;
+    preferredLanguage: NudgeLanguage;
+  }): Promise<boolean> => {
+    const res = await callTool("updateRetailerContact", payload);
+    return Boolean(res.ok);
+  };
+
   const handleCommitScannedBill = async (
     payload: BillCommitPayload
   ): Promise<boolean> => {
@@ -1548,6 +1618,7 @@ export function BakeryDashboard() {
               onResolveApproval={handleResolveApproval}
               onPayBill={handlePayBill}
               onOpenScanner={handleOpenScanner}
+              onOpenWhatsAppNudge={handleOpenWhatsAppNudge}
               isBusy={isBusy}
             />
           </div>
@@ -1564,6 +1635,16 @@ export function BakeryDashboard() {
           isBusy={isBusy}
           defaultDocType={scannerDefaultType}
           onApproveAndPost={handleCommitScannedBill}
+        />
+      )}
+
+      {nudgeTarget && (
+        <WhatsAppNudgeModal
+          key={`${nudgeTarget.buyerId}_${nudgeTarget.language}_${nudgeTarget.openedAt}`}
+          target={nudgeTarget}
+          isBusy={isBusy}
+          onClose={() => setNudgeTarget(null)}
+          onSaveContact={handleSaveRetailerContact}
         />
       )}
 

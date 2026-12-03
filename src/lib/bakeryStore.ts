@@ -2,6 +2,19 @@ import { promises as fs } from "fs";
 import path from "path";
 import type { DocumentReference, Firestore, WriteBatch } from "firebase-admin/firestore";
 import { getFirestoreClient, getStorageBackend, type StorageBackend } from "@/lib/firestore";
+import {
+  buildWhatsAppKhataNudge,
+  type BuildWhatsAppKhataNudgeInput,
+  type NudgeLanguage,
+  type WhatsAppKhataNudgeResult,
+} from "@/lib/whatsappNudge";
+
+export {
+  buildWhatsAppKhataNudge,
+  type BuildWhatsAppKhataNudgeInput,
+  type NudgeLanguage,
+  type WhatsAppKhataNudgeResult,
+};
 
 export type RawMaterialUnit = "bag" | "tin" | "kg";
 export type BakedProductUnit = "pcs" | "box" | "kg";
@@ -40,6 +53,8 @@ export interface Retailer {
   credit_cycle_days: number;
   current_balance_inr: number;
   oldest_unpaid_date: string;
+  phone?: string;
+  preferredLanguage?: NudgeLanguage;
 }
 
 export type KhataDirection = "in" | "out";
@@ -327,6 +342,8 @@ export function createSeedDatabase(): BakeryDatabase {
         credit_cycle_days: 15,
         current_balance_inr: 4200,
         oldest_unpaid_date: daysFromToday(-18),
+        phone: "+91 98450 44112",
+        preferredLanguage: "kn",
       },
       {
         buyer_id: "buy_ganesh_tea",
@@ -335,6 +352,8 @@ export function createSeedDatabase(): BakeryDatabase {
         credit_cycle_days: 15,
         current_balance_inr: 1200,
         oldest_unpaid_date: daysFromToday(-5),
+        phone: "+91 98450 55223",
+        preferredLanguage: "kn",
       },
       {
         buyer_id: "buy_sri_sai",
@@ -343,6 +362,18 @@ export function createSeedDatabase(): BakeryDatabase {
         credit_cycle_days: 15,
         current_balance_inr: 6500,
         oldest_unpaid_date: daysFromToday(-10),
+        phone: "+91 98450 66334",
+        preferredLanguage: "en",
+      },
+      {
+        buyer_id: "buy_sri_krishna",
+        name: "Sri Krishna Bakery",
+        credit_limit_inr: 10000,
+        credit_cycle_days: 15,
+        current_balance_inr: 0,
+        oldest_unpaid_date: "",
+        phone: "+91 98450 77445",
+        preferredLanguage: "kn",
       },
     ],
     khata_entries: [
@@ -634,7 +665,12 @@ const RAW_ORDER = [
 ];
 const BAKED_ORDER = ["baked_buns", "baked_paneer_puff", "baked_dilpasand"];
 const SUPPLIER_ORDER = ["sup_lakshmi", "sup_nandini", "sup_metro"];
-const RETAILER_ORDER = ["buy_ramesh_cafe", "buy_ganesh_tea", "buy_sri_sai"];
+const RETAILER_ORDER = [
+  "buy_ramesh_cafe",
+  "buy_ganesh_tea",
+  "buy_sri_sai",
+  "buy_sri_krishna",
+];
 const BILL_ORDER = ["bill_bescom", "bill_bwssb", "bill_rent", "bill_act"];
 
 function sortByPreferredOrder<T>(
@@ -784,6 +820,7 @@ const KANNADA_ALIASES: [RegExp, string][] = [
   [/ರಮೇಶ್|ರಮೇಶ/g, "ramesh"],
   [/ಗಣೇಶ್|ಗಣೇಶ/g, "ganesh"],
   [/ಶ್ರೀ\s*ಸಾಯಿ|ಸಾಯಿ/g, "sri sai"],
+  [/ಶ್ರೀ\s*ಕೃಷ್ಣ|ಕೃಷ್ಣ/g, "sri krishna"],
   [/ಶ್ರೀ\s*ಲಕ್ಷ್ಮಿ|ಲಕ್ಷ್ಮಿ/g, "sri lakshmi"],
   [/ನಂದಿನಿ/g, "nandini"],
   [/ಮೆಟ್ರೋ/g, "metro"],
@@ -3644,5 +3681,140 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
       khataEntry,
       state: db,
     };
+  });
+}
+
+// ============================================================================
+// One-Tap WhatsApp Khata Nudges
+// ============================================================================
+
+export interface PrepareWhatsAppNudgeInput {
+  partyName: string;
+  language?: NudgeLanguage;
+}
+
+export async function prepareWhatsAppNudge(input: PrepareWhatsAppNudgeInput) {
+  const db = await getBakeryState();
+  const query = input.partyName?.trim() ?? "";
+  if (!query) {
+    throw new Error("Retailer partyName is required to prepare a WhatsApp nudge.");
+  }
+
+  const retailer = findByName(db.retailers, query);
+  if (!retailer) {
+    const available = db.retailers.map((r) => r.name).join(", ");
+    throw new Error(
+      `Retailer "${query}" not found in Khata. Available retailers: ${available}.`
+    );
+  }
+
+  const language: NudgeLanguage =
+    input.language === "kn" || input.language === "hi" || input.language === "en"
+      ? input.language
+      : retailer.preferredLanguage ?? "kn";
+
+  // Find latest credit sale or Khata context for this retailer
+  const latestSale = [...db.khata_entries]
+    .filter(
+      (e) =>
+        e.status === "committed" &&
+        e.category === "retailer_credit_sale" &&
+        normalizeText(e.party_name) === normalizeText(retailer.name)
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    )[0];
+
+  const recentItemsSummary = latestSale?.description ?? "";
+  const built = buildWhatsAppKhataNudge({
+    retailerName: retailer.name,
+    balanceInr: retailer.current_balance_inr,
+    recentItemsSummary,
+    language,
+    phone: retailer.phone,
+  });
+
+  return {
+    buyerId: retailer.buyer_id,
+    retailerName: retailer.name,
+    balanceInr: retailer.current_balance_inr,
+    phone: retailer.phone ?? "",
+    recentItemsSummary,
+    language: built.language,
+    message: built.message,
+    whatsappUrl: built.whatsappUrl,
+    normalizedPhoneDigits: built.normalizedPhoneDigits,
+    state: db,
+  };
+}
+
+export interface UpdateRetailerContactInput {
+  buyerId?: string;
+  partyName?: string;
+  phone?: string;
+  preferredLanguage?: NudgeLanguage;
+}
+
+export async function updateRetailerContact(
+  input: UpdateRetailerContactInput
+) {
+  return withLock(async () => {
+    const cleanPhone = input.phone?.trim() ?? "";
+    const fsDb = getFirestoreClient();
+
+    if (fsDb) {
+      const current = await readFirestoreDatabase(fsDb, true);
+      const retailer =
+        (input.buyerId
+          ? current.retailers.find((r) => r.buyer_id === input.buyerId)
+          : undefined) ??
+        (input.partyName
+          ? findByName(current.retailers, input.partyName)
+          : undefined);
+
+      if (!retailer) {
+        throw new Error("Target retailer not found.");
+      }
+
+      const patch: Partial<Retailer> = {
+        phone: cleanPhone,
+        ...(input.preferredLanguage
+          ? { preferredLanguage: input.preferredLanguage }
+          : {}),
+      };
+
+      await fsDb
+        .collection(COLLECTIONS.retailers)
+        .doc(retailer.buyer_id)
+        .update(patch);
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      const updated =
+        state.retailers.find((r) => r.buyer_id === retailer.buyer_id) ?? {
+          ...retailer,
+          ...patch,
+        };
+      return { retailer: updated, state };
+    }
+
+    const db = await ensureLocalDatabaseFile();
+    const retailer =
+      (input.buyerId
+        ? db.retailers.find((r) => r.buyer_id === input.buyerId)
+        : undefined) ??
+      (input.partyName ? findByName(db.retailers, input.partyName) : undefined);
+
+    if (!retailer) {
+      throw new Error("Target retailer not found.");
+    }
+
+    retailer.phone = cleanPhone;
+    if (input.preferredLanguage) {
+      retailer.preferredLanguage = input.preferredLanguage;
+    }
+
+    await writeLocalDatabase(db);
+    return { retailer, state: db };
   });
 }

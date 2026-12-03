@@ -241,6 +241,28 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     description:
       "Dispatches all approved 'pending_morning' overnight orders: deducts baked goods from Inventory, posts credit entries to Retailers and Khata, and marks those orders 'dispatched'.",
   },
+  {
+    name: "prepareWhatsAppNudge",
+    description:
+      "Looks up a retailer's live Firestore receivable balance, prepares a polite WhatsApp Khata payment reminder in Kannada ('kn'), Hindi ('hi'), or Indian English ('en') with a wa.me deep link, and opens the WhatsApp Nudge preview modal in the UI for one-tap send.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        partyName: {
+          type: Type.STRING,
+          description:
+            "Retailer name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Sai Caterers', 'Sri Krishna Bakery').",
+        },
+        language: {
+          type: Type.STRING,
+          enum: ["kn", "hi", "en"],
+          description:
+            "Reminder language code: 'kn' for Kannada, 'hi' for Hindi, 'en' for English. Defaults to the retailer's preferred language or the speaker's language.",
+        },
+      },
+      required: ["partyName"],
+    },
+  },
 ];
 
 export const BAKERY_LIVE_TOOLS: Tool[] = [
@@ -258,7 +280,7 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, capture overnight orders for tomorrow morning, and deliver the morning briefing at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, captureOvernightOrder, getMorningBriefing, and dispatchOvernightOrders.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, capture overnight orders for tomorrow morning, deliver the morning briefing, and prepare one-tap WhatsApp Khata payment reminders at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
@@ -293,7 +315,8 @@ export function buildBakerySystemInstruction(
     `   - When staff/owner asks to dispatch pending morning overnight orders, ask for brief confirmation ("Confirm dispatching pending overnight orders to Khata?") unless already explicitly confirmed, then call dispatchOvernightOrders().`,
     `4. Stock-In, Baked Batches, Payments & Counter Sales:`,
     `   - Read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless the user already confirmed the exact details.`,
-    `5. Undo & Bill Payments:`,
+    `5. Undo, Bill Payments & WhatsApp Khata Nudges:`,
     `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
+    `   - When the owner asks to send, prepare, or draft a WhatsApp payment reminder or Khata nudge for a retailer (e.g. "Send a WhatsApp reminder to Ramesh Cafe in Kannada", "Ramesh Cafe-ge Kannada-dalli WhatsApp reminder ready maadi"), immediately call prepareWhatsAppNudge({ partyName, language }) (passing "kn", "hi", or "en"), which opens the preview modal in the UI, and briefly confirm the ₹ balance and ready-to-send status aloud in the user's spoken language.`,
   ].join("\n");
 }

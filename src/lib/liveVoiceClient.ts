@@ -507,6 +507,17 @@ export class LiveVoiceClient {
             toolName = "dispatchOvernightOrders";
             toolArgs = {};
             break;
+          case "prepareWhatsAppNudge":
+            toolName = "prepareWhatsAppNudge";
+            toolArgs = {
+              partyName:
+                rawArgs.partyName ??
+                rawArgs.party_name ??
+                rawArgs.retailerName ??
+                "",
+              ...(rawArgs.language ? { language: rawArgs.language } : {}),
+            };
+            break;
           default:
             toolName = call.name || "";
             toolArgs = rawArgs;

@@ -12,10 +12,13 @@ import {
   getPendingPaymentsSummary,
   logOrCheckUtilityBill,
   logStockOrPayment,
+  prepareWhatsAppNudge,
   requestOwnerApproval,
   resolveApprovalRequest,
   undoLastAction,
+  updateRetailerContact,
   type KhataPaymentMode,
+  type NudgeLanguage,
   type OvernightOrderSource,
   type ScannedBillDocType,
   type ScannedBillLineItem,
@@ -108,6 +111,40 @@ export async function POST(request: Request) {
 
       case "dispatchOvernightOrders": {
         const outcome = await dispatchOvernightOrders();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "prepareWhatsAppNudge": {
+        const partyName =
+          str(args, "partyName") || str(args, "party_name") || str(args, "retailerName");
+        const rawLang = str(args, "language");
+        const language: NudgeLanguage | undefined =
+          rawLang === "kn" || rawLang === "hi" || rawLang === "en"
+            ? rawLang
+            : undefined;
+        const outcome = await prepareWhatsAppNudge({ partyName, language });
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "updateRetailerContact": {
+        const buyerId = str(args, "buyerId") || str(args, "buyer_id");
+        const partyName = str(args, "partyName") || str(args, "party_name");
+        const phone = str(args, "phone");
+        const rawLang = str(args, "preferredLanguage") || str(args, "language");
+        const preferredLanguage: NudgeLanguage | undefined =
+          rawLang === "kn" || rawLang === "hi" || rawLang === "en"
+            ? rawLang
+            : undefined;
+        const outcome = await updateRetailerContact({
+          buyerId: buyerId || undefined,
+          partyName: partyName || undefined,
+          phone,
+          preferredLanguage,
+        });
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });

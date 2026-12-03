@@ -1,0 +1,313 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  MessageCircle,
+  Phone,
+  Save,
+  X,
+} from "lucide-react";
+import {
+  buildWhatsAppKhataNudge,
+  normalizeWhatsAppDigits,
+  type NudgeLanguage,
+} from "@/lib/whatsappNudge";
+
+export interface WhatsAppNudgeModalTarget {
+  buyerId: string;
+  retailerName: string;
+  balanceInr: number;
+  phone: string;
+  recentItemsSummary: string;
+  language: NudgeLanguage;
+  initialMessage?: string;
+  openedAt: number;
+}
+
+interface WhatsAppNudgeModalProps {
+  target: WhatsAppNudgeModalTarget;
+  isBusy: boolean;
+  onClose: () => void;
+  onSaveContact: (payload: {
+    buyerId: string;
+    partyName: string;
+    phone: string;
+    preferredLanguage: NudgeLanguage;
+  }) => Promise<boolean>;
+}
+
+const LANGUAGE_OPTIONS: { code: NudgeLanguage; label: string }[] = [
+  { code: "kn", label: "ಕನ್ನಡ (Kannada)" },
+  { code: "hi", label: "हिंदी (Hindi)" },
+  { code: "en", label: "English" },
+];
+
+export function WhatsAppNudgeModal({
+  target,
+  isBusy,
+  onClose,
+  onSaveContact,
+}: WhatsAppNudgeModalProps) {
+  const [language, setLanguage] = useState<NudgeLanguage>(target.language);
+  const [phone, setPhone] = useState<string>(target.phone);
+  const [savedPhoneSnapshot, setSavedPhoneSnapshot] = useState<string>(
+    target.phone
+  );
+  const [message, setMessage] = useState<string>(() => {
+    if (target.initialMessage?.trim()) return target.initialMessage;
+    return buildWhatsAppKhataNudge({
+      retailerName: target.retailerName,
+      balanceInr: target.balanceInr,
+      recentItemsSummary: target.recentItemsSummary,
+      language: target.language,
+      phone: target.phone,
+    }).message;
+  });
+  const [copied, setCopied] = useState(false);
+  const [contactSavedNotice, setContactSavedNotice] = useState(false);
+
+  const phoneDirty = phone.trim() !== savedPhoneSnapshot.trim();
+
+  const liveWhatsappUrl = useMemo(() => {
+    const digits = normalizeWhatsAppDigits(phone);
+    const encoded = encodeURIComponent(message);
+    return digits.length >= 10
+      ? `https://wa.me/${digits}?text=${encoded}`
+      : `https://api.whatsapp.com/send?text=${encoded}`;
+  }, [phone, message]);
+
+  const handleLanguageSwitch = (nextLang: NudgeLanguage) => {
+    setLanguage(nextLang);
+    const regenerated = buildWhatsAppKhataNudge({
+      retailerName: target.retailerName,
+      balanceInr: target.balanceInr,
+      recentItemsSummary: target.recentItemsSummary,
+      language: nextLang,
+      phone,
+    });
+    setMessage(regenerated.message);
+  };
+
+  const handleSavePhone = async () => {
+    const ok = await onSaveContact({
+      buyerId: target.buyerId,
+      partyName: target.retailerName,
+      phone: phone.trim(),
+      preferredLanguage: language,
+    });
+    if (ok) {
+      setSavedPhoneSnapshot(phone.trim());
+      setContactSavedNotice(true);
+      setTimeout(() => setContactSavedNotice(false), 2000);
+    }
+  };
+
+  const handleCopyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback ignored in environments without clipboard permissions
+    }
+  };
+
+  const handleOpenWhatsApp = () => {
+    if (phoneDirty && phone.trim()) {
+      void onSaveContact({
+        buyerId: target.buyerId,
+        partyName: target.retailerName,
+        phone: phone.trim(),
+        preferredLanguage: language,
+      }).then((ok) => {
+        if (ok) setSavedPhoneSnapshot(phone.trim());
+      });
+    }
+    window.open(liveWhatsappUrl, "_blank", "noopener,noreferrer");
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label="WhatsApp Khata Nudge"
+    >
+      <div className="my-auto flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#E8EAED] bg-[#FFFFFF] shadow-xl">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-[#E8EAED] px-5 py-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E6F4EA] text-[#1E8E3E] border border-[#CEEAD6]">
+              <MessageCircle className="h-4.5 w-4.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-[#202124] truncate">
+                  WhatsApp Khata Nudge
+                </h3>
+                <span className="rounded-full bg-[#E6F4EA] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1E8E3E]">
+                  ₹{target.balanceInr.toLocaleString("en-IN")} Due
+                </span>
+              </div>
+              <p className="text-[11px] text-[#5F6368] truncate">
+                {target.retailerName}
+                {target.recentItemsSummary
+                  ? ` · ${target.recentItemsSummary}`
+                  : ""}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close WhatsApp Nudge Modal"
+            className="rounded-full p-1.5 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-4">
+          {/* Language Switcher Pills */}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#5F6368] mb-1.5">
+              Reminder Language
+            </label>
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-1">
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const active = language === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => handleLanguageSwitch(opt.code)}
+                    className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-all cursor-pointer truncate ${
+                      active
+                        ? "bg-[#FFFFFF] text-[#1E8E3E] shadow-2xs ring-1 ring-[#CEEAD6]"
+                        : "text-[#5F6368] hover:text-[#202124]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Optional Editable Phone Number */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="nudge-retailer-phone"
+                className="text-[11px] font-semibold text-[#5F6368]"
+              >
+                Retailer WhatsApp Number (optional)
+              </label>
+              {contactSavedNotice && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1E8E3E]">
+                  <Check className="h-3 w-3" />
+                  Saved to Firestore
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Phone className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5F6368]" />
+                <input
+                  id="nudge-retailer-phone"
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+91 98450 12345"
+                  className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] pl-8 pr-3 py-2 text-xs font-mono text-[#202124] focus:border-[#1E8E3E] focus:outline-none"
+                />
+              </div>
+              {phoneDirty && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleSavePhone()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-3 py-2 text-xs font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save
+                </button>
+              )}
+            </div>
+            {!normalizeWhatsAppDigits(phone) && (
+              <p className="mt-1 text-[10px] text-[#5F6368]">
+                No phone number saved — &quot;Open WhatsApp&quot; will let you pick the contact inside WhatsApp.
+              </p>
+            )}
+          </div>
+
+          {/* Editable Message Preview */}
+          <div>
+            <label
+              htmlFor="nudge-message-preview"
+              className="block text-[11px] font-semibold text-[#5F6368] mb-1.5"
+            >
+              Editable Message Preview
+            </label>
+            <textarea
+              id="nudge-message-preview"
+              rows={6}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              className="w-full rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-3 text-xs leading-relaxed text-[#202124] focus:border-[#1E8E3E] focus:bg-[#FFFFFF] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E8EAED] bg-[#F8F9FA] px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+          >
+            Close
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={() => void handleCopyMessage()}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                copied
+                  ? "border-[#CEEAD6] bg-[#E6F4EA] text-[#1E8E3E]"
+                  : "border-[#E8EAED] bg-[#FFFFFF] text-[#202124] hover:bg-[#F1F3F4]"
+              }`}
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#1E8E3E]" />
+                  Copied!
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 text-[#5F6368]" />
+                  Copy Message
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenWhatsApp}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#187734] cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Open WhatsApp
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

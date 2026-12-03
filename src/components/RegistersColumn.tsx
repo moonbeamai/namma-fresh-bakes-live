@@ -18,6 +18,7 @@ import {
   ArrowUpRight,
   Tag,
   ScanLine,
+  MessageCircle,
 } from "lucide-react";
 import type {
   ApprovalRequest,
@@ -26,6 +27,7 @@ import type {
   KhataEntry,
   KhataFilter,
   RegisterTab,
+  Retailer,
   ScannedBillDocType,
   StorageBackend,
   UserRole,
@@ -45,6 +47,7 @@ interface RegistersColumnProps {
   ) => void;
   onPayBill: (billName: string) => void;
   onOpenScanner: (defaultDocType?: ScannedBillDocType) => void;
+  onOpenWhatsAppNudge: (retailer: Retailer) => void;
   isBusy: boolean;
 }
 
@@ -69,6 +72,7 @@ export function RegistersColumn({
   onResolveApproval,
   onPayBill,
   onOpenScanner,
+  onOpenWhatsAppNudge,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -521,9 +525,17 @@ export function RegistersColumn({
                             </span>
                           )}
                         </div>
-                        <div className="mt-1 text-[11px] text-[#5F6368]">
-                          Limit: ₹{buyer.credit_limit_inr.toLocaleString("en-IN")}{" "}
-                          ({pct}% used)
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5F6368]">
+                          <span>
+                            Limit: ₹{buyer.credit_limit_inr.toLocaleString("en-IN")}{" "}
+                            ({pct}% used)
+                          </span>
+                          {buyer.phone && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#1A73E8]">
+                              <Phone className="h-2.5 w-2.5" />
+                              {buyer.phone}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -549,6 +561,19 @@ export function RegistersColumn({
                         style={{ width: `${pct}%` }}
                       />
                     </div>
+
+                    {buyer.current_balance_inr > 0 && (
+                      <div className="mt-2.5 flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onOpenWhatsAppNudge(buyer)}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#CEEAD6] bg-[#E6F4EA] px-2.5 py-1 text-[11px] font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors cursor-pointer"
+                        >
+                          <MessageCircle className="h-3 w-3" />
+                          WhatsApp Nudge
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -620,6 +645,15 @@ export function RegistersColumn({
                   const isUndone = entry.status === "undone";
                   const isIncoming =
                     !isCreditSale && entry.direction === "in";
+                  const matchedReceivable =
+                    isCreditSale && !isUndone
+                      ? db.retailers.find(
+                          (r) =>
+                            r.name.toLowerCase() ===
+                              entry.party_name.toLowerCase() &&
+                            r.current_balance_inr > 0
+                        )
+                      : undefined;
 
                   return (
                     <div
@@ -668,7 +702,7 @@ export function RegistersColumn({
                           <p className="mt-0.5 text-[11px] text-[#5F6368] truncate">
                             {entry.description}
                           </p>
-                          <div className="mt-1 flex items-center gap-2 text-[10px] text-[#5F6368]">
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-[#5F6368]">
                             <span className="rounded bg-[#FFFFFF] px-1.5 py-0.2 ring-1 ring-[#E8EAED]">
                               {entry.payment_mode}
                             </span>
@@ -678,6 +712,18 @@ export function RegistersColumn({
                                 { day: "2-digit", month: "short" }
                               )}
                             </span>
+                            {matchedReceivable && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenWhatsAppNudge(matchedReceivable)
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-[#CEEAD6] bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors cursor-pointer"
+                              >
+                                <MessageCircle className="h-2.5 w-2.5" />
+                                WhatsApp Nudge
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
