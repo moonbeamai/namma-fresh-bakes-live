@@ -8,6 +8,7 @@ import {
   ScanLine,
   Activity,
   FileSpreadsheet,
+  Sparkles,
 } from "lucide-react";
 import type { UserRole } from "@/types/bakery";
 
@@ -18,6 +19,8 @@ interface TopHeaderProps {
   onOpenScanner: () => void;
   onOpenDailyPulse: () => void;
   onOpenExport: () => void;
+  onToggleDemoTour: () => void;
+  demoTourActive: boolean;
   isResetting: boolean;
   pendingApprovalCount: number;
 }
@@ -29,6 +32,8 @@ export function TopHeader({
   onOpenScanner,
   onOpenDailyPulse,
   onOpenExport,
+  onToggleDemoTour,
+  demoTourActive,
   isResetting,
   pendingApprovalCount,
 }: TopHeaderProps) {
@@ -101,6 +106,19 @@ export function TopHeader({
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onToggleDemoTour}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              demoTourActive
+                ? "border-[#1A73E8] bg-[#1A73E8] text-white shadow-2xs"
+                : "border-[#FAD29C] bg-[#FEF7E0] text-[#B06000] hover:bg-[#FEEFC3]"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Judge / Buyer Demo
+          </button>
 
           <button
             type="button"

@@ -89,6 +89,7 @@ interface VoiceConsoleCardProps {
   bargeInActive: boolean;
   onTriggerBargeIn: () => void;
   isBusy: boolean;
+  highlightMic?: boolean;
   onRunDemoCommand: (cmd: DemoCommand) => void;
 }
 
@@ -148,6 +149,7 @@ export function VoiceConsoleCard({
   bargeInActive,
   onTriggerBargeIn,
   isBusy,
+  highlightMic = false,
   onRunDemoCommand,
 }: VoiceConsoleCardProps) {
   const isConnected =
@@ -247,7 +249,13 @@ export function VoiceConsoleCard({
       </div>
 
       {/* Primary Mic Button with Dynamic Volume Ring */}
-      <div className="flex flex-col items-center justify-center rounded-2xl border border-[#E8EAED] bg-[#F8F9FA] px-4 py-5">
+      <div
+        className={`flex flex-col items-center justify-center rounded-2xl border px-4 py-5 transition-all ${
+          highlightMic
+            ? "border-[#1A73E8] bg-[#E8F0FE]/45 ring-2 ring-[#1A73E8]/35"
+            : "border-[#E8EAED] bg-[#F8F9FA]"
+        }`}
+      >
         <div className="relative flex items-center justify-center">
           {isStreamingAudio ? (
             <>

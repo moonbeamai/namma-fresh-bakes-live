@@ -20,7 +20,13 @@ import {
 } from "@/components/WhatsAppNudgeModal";
 import { DailyPulseModal } from "@/components/DailyPulseModal";
 import { ExportAccountantModal } from "@/components/ExportAccountantModal";
+import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
+import {
+  GUIDED_DEMO_STEPS,
+  type DemoSamplePrompt,
+  type GuidedDemoStep,
+} from "@/lib/guidedDemoSteps";
 import {
   LiveVoiceClient,
   type LiveConnectionState,
@@ -101,6 +107,9 @@ export function BakeryDashboard() {
     useState<WhatsAppNudgeModalTarget | null>(null);
   const [dailyPulseOpen, setDailyPulseOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [morningBriefingOpen, setMorningBriefingOpen] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [activeModel, setActiveModel] = useState<string>(
     process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL?.trim() || "gemini-3.8-live"
@@ -1476,6 +1485,153 @@ export function BakeryDashboard() {
     return Boolean(res.ok);
   };
 
+  const closeAllTourModals = () => {
+    setMorningBriefingOpen(false);
+    setScannerOpen(false);
+    setNudgeTarget(null);
+    setDailyPulseOpen(false);
+    setExportModalOpen(false);
+  };
+
+  const handleTryDemoStep = (step: GuidedDemoStep) => {
+    closeAllTourModals();
+    switch (step.id) {
+      case "voice_lookup": {
+        setActiveTab("inventory");
+        setInventorySubTab("raw");
+        if (connectionState === "idle" || connectionState === "error") {
+          void handleMicClick();
+        }
+        break;
+      }
+      case "overnight_briefing": {
+        setMorningBriefingOpen(true);
+        break;
+      }
+      case "bill_scanner": {
+        setScannerDefaultType("supplier_challan");
+        setScannerOpen(true);
+        break;
+      }
+      case "whatsapp_nudge": {
+        setActiveTab("retailers");
+        const ramesh =
+          db?.retailers.find((r) =>
+            r.name.toLowerCase().includes("ramesh")
+          ) ??
+          db?.retailers.find((r) => r.current_balance_inr > 0) ??
+          db?.retailers[0];
+        if (ramesh) {
+          handleOpenWhatsAppNudge(ramesh);
+        }
+        break;
+      }
+      case "daily_pulse": {
+        setActiveTab("khata");
+        setDailyPulseOpen(true);
+        break;
+      }
+      case "gst_export": {
+        setActiveTab("khata");
+        setExportModalOpen(true);
+        break;
+      }
+    }
+  };
+
+  const handleRunSamplePrompt = async (prompt: DemoSamplePrompt) => {
+    const isLive =
+      connectionState === "listening" || connectionState === "speaking";
+    if (isLive) {
+      const sent = voiceClientRef.current?.sendTextPrompt(prompt.text);
+      if (sent) return;
+    }
+    if (isBusy) return;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+    upsertFeedItem({
+      id: feedId,
+      tool: prompt.fallbackTool,
+      title: `Demo Prompt · ${prompt.languageLabel}`,
+      summary: `Running "${prompt.text}" against live Cloud Firestore...`,
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+    try {
+      const res = await callTool<Record<string, unknown>>(
+        prompt.fallbackTool,
+        prompt.fallbackArgs
+      );
+      if (res.ok && res.result) {
+        if (prompt.fallbackTool === "checkItemStock") {
+          const items = Array.isArray(res.result.items)
+            ? (res.result.items as Array<Record<string, unknown>>)
+            : [];
+          const summary =
+            items.length > 0
+              ? items
+                  .map(
+                    (i) =>
+                      `${String(i.name ?? "")}: ${String(
+                        i.qty_in_stock ?? 0
+                      )} ${String(i.unit ?? "")}`
+                  )
+                  .join(" · ")
+              : "No matching inventory items.";
+          setActiveTab("inventory");
+          setInventorySubTab("raw");
+          upsertFeedItem({
+            id: feedId,
+            tool: prompt.fallbackTool,
+            title: `Live Stock Check · "${prompt.text}"`,
+            summary,
+            status: "committed",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+          });
+        } else {
+          const parties = Array.isArray(res.result.parties)
+            ? (res.result.parties as Array<Record<string, unknown>>)
+            : [];
+          const summary =
+            parties.length > 0
+              ? parties
+                  .map(
+                    (p) =>
+                      `${String(p.name ?? "")}: ₹${Number(
+                        p.pending_balance_inr ?? 0
+                      ).toLocaleString("en-IN")} (To Collect)`
+                  )
+                  .join(" · ")
+              : "Party not found.";
+          setActiveTab("retailers");
+          upsertFeedItem({
+            id: feedId,
+            tool: prompt.fallbackTool,
+            title: `Live Party Balance · "${prompt.text}"`,
+            summary,
+            status: "committed",
+            latency_ms: res.latency_ms,
+            timestamp: formatTimeNow(),
+          });
+        }
+      } else {
+        upsertFeedItem({
+          id: feedId,
+          tool: prompt.fallbackTool,
+          title: "Sample Prompt Failed",
+          summary: res.error ?? "Unable to query Cloud Firestore.",
+          status: "blocked",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const handleCommitScannedBill = async (
     payload: BillCommitPayload
   ): Promise<boolean> => {
@@ -1587,6 +1743,17 @@ export function BakeryDashboard() {
         onOpenScanner={() => handleOpenScanner("supplier_challan")}
         onOpenDailyPulse={() => setDailyPulseOpen(true)}
         onOpenExport={() => setExportModalOpen(true)}
+        onToggleDemoTour={() => {
+          setTourActive((prev) => {
+            if (prev) {
+              closeAllTourModals();
+              return false;
+            }
+            setTourStepIndex(0);
+            return true;
+          });
+        }}
+        demoTourActive={tourActive}
         isResetting={isResetting}
         pendingApprovalCount={pendingApprovalCount}
       />
@@ -1596,6 +1763,12 @@ export function BakeryDashboard() {
           db={db}
           role={role}
           isBusy={isBusy}
+          briefingOpen={morningBriefingOpen}
+          onBriefingOpenChange={setMorningBriefingOpen}
+          highlightBar={
+            tourActive &&
+            GUIDED_DEMO_STEPS[tourStepIndex]?.id === "overnight_briefing"
+          }
           onCaptureOvernightOrder={handleCaptureOvernightOrder}
           onDispatchOvernightOrders={handleDispatchOvernightOrders}
         />
@@ -1628,6 +1801,10 @@ export function BakeryDashboard() {
               bargeInActive={bargeInActive}
               onTriggerBargeIn={handleTriggerBargeIn}
               isBusy={isBusy}
+              highlightMic={
+                tourActive &&
+                GUIDED_DEMO_STEPS[tourStepIndex]?.id === "voice_lookup"
+              }
               onRunDemoCommand={handleRunDemoCommand}
             />
           </div>
@@ -1709,6 +1886,28 @@ export function BakeryDashboard() {
         <ExportAccountantModal
           db={db}
           onClose={() => setExportModalOpen(false)}
+        />
+      )}
+
+      {tourActive && (
+        <GuidedDemoOverlay
+          currentStepIndex={tourStepIndex}
+          liveConnected={
+            connectionState === "listening" || connectionState === "speaking"
+          }
+          isBusy={isBusy}
+          isResetting={isResetting}
+          onSelectStep={(idx) => {
+            closeAllTourModals();
+            setTourStepIndex(idx);
+          }}
+          onTryCurrentStep={handleTryDemoStep}
+          onRunSamplePrompt={(prompt) => void handleRunSamplePrompt(prompt)}
+          onResetDemo={() => void handleResetDemo()}
+          onExitTour={() => {
+            closeAllTourModals();
+            setTourActive(false);
+          }}
         />
       )}
 

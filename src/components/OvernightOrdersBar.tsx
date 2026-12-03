@@ -19,6 +19,9 @@ interface OvernightOrdersBarProps {
   db: BakeryDatabase | null;
   role: UserRole;
   isBusy: boolean;
+  briefingOpen?: boolean;
+  onBriefingOpenChange?: (open: boolean) => void;
+  highlightBar?: boolean;
   onCaptureOvernightOrder: (payload: {
     retailerName: string;
     items: { itemName: string; quantity: number }[];
@@ -44,11 +47,19 @@ export function OvernightOrdersBar({
   db,
   role,
   isBusy,
+  briefingOpen: controlledBriefingOpen,
+  onBriefingOpenChange,
+  highlightBar = false,
   onCaptureOvernightOrder,
   onDispatchOvernightOrders,
 }: OvernightOrdersBarProps) {
   const [deskOpen, setDeskOpen] = useState(false);
-  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [internalBriefingOpen, setInternalBriefingOpen] = useState(false);
+  const briefingOpen = controlledBriefingOpen ?? internalBriefingOpen;
+  const setBriefingOpen = (next: boolean) => {
+    setInternalBriefingOpen(next);
+    onBriefingOpenChange?.(next);
+  };
   const [confirmDispatch, setConfirmDispatch] = useState(false);
 
   // Overnight Order Desk form state
@@ -224,7 +235,13 @@ export function OvernightOrdersBar({
   return (
     <>
       {/* Compact Workspace Top Bar */}
-      <section className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E8EAED] bg-[#FFFFFF] px-4 py-3 shadow-2xs overflow-x-hidden">
+      <section
+        className={`mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-2xs overflow-x-hidden transition-all ${
+          highlightBar
+            ? "border-[#1A73E8] bg-[#E8F0FE]/35 ring-2 ring-[#1A73E8]/30"
+            : "border-[#E8EAED] bg-[#FFFFFF]"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E8F0FE] text-[#1A73E8] border border-[#D2E3FC]">
             <Moon className="h-4 w-4" />
