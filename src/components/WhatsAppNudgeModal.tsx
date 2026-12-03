@@ -3,13 +3,20 @@
 import { useMemo, useState } from "react";
 import {
   Check,
+  Clock,
   Copy,
   ExternalLink,
+  IndianRupee,
   MessageCircle,
   Phone,
   Save,
   X,
 } from "lucide-react";
+import {
+  buildUpiPaymentLink,
+  DEFAULT_BAKERY_UPI_ID,
+  DEFAULT_CREDIT_PERIOD_DAYS,
+} from "@/lib/creditReminders";
 import {
   buildWhatsAppKhataNudge,
   normalizeWhatsAppDigits,
@@ -23,6 +30,10 @@ export interface WhatsAppNudgeModalTarget {
   phone: string;
   recentItemsSummary: string;
   language: NudgeLanguage;
+  creditPeriodDays?: number;
+  daysElapsed?: number;
+  daysRemaining?: number;
+  bakeryUpiId?: string;
   initialMessage?: string;
   openedAt: number;
 }
@@ -37,6 +48,7 @@ interface WhatsAppNudgeModalProps {
     phone: string;
     preferredLanguage: NudgeLanguage;
   }) => Promise<boolean>;
+  onSaveBakeryUpiId: (upiId: string) => Promise<boolean>;
 }
 
 const LANGUAGE_OPTIONS: { code: NudgeLanguage; label: string }[] = [
@@ -50,12 +62,19 @@ export function WhatsAppNudgeModal({
   isBusy,
   onClose,
   onSaveContact,
+  onSaveBakeryUpiId,
 }: WhatsAppNudgeModalProps) {
+  const initialUpiId = target.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID;
+
   const [language, setLanguage] = useState<NudgeLanguage>(target.language);
   const [phone, setPhone] = useState<string>(target.phone);
   const [savedPhoneSnapshot, setSavedPhoneSnapshot] = useState<string>(
     target.phone
   );
+  const [bakeryUpiId, setBakeryUpiId] = useState<string>(initialUpiId);
+  const [savedUpiSnapshot, setSavedUpiSnapshot] =
+    useState<string>(initialUpiId);
+
   const [message, setMessage] = useState<string>(() => {
     if (target.initialMessage?.trim()) return target.initialMessage;
     return buildWhatsAppKhataNudge({
@@ -64,12 +83,30 @@ export function WhatsAppNudgeModal({
       recentItemsSummary: target.recentItemsSummary,
       language: target.language,
       phone: target.phone,
+      bakeryUpiId: initialUpiId,
+      creditPeriodDays: target.creditPeriodDays,
+      daysElapsed: target.daysElapsed,
+      daysRemaining: target.daysRemaining,
     }).message;
   });
-  const [copied, setCopied] = useState(false);
+
+  const [copiedMessage, setCopiedMessage] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
   const [contactSavedNotice, setContactSavedNotice] = useState(false);
+  const [upiSavedNotice, setUpiSavedNotice] = useState(false);
 
   const phoneDirty = phone.trim() !== savedPhoneSnapshot.trim();
+  const upiDirty = bakeryUpiId.trim() !== savedUpiSnapshot.trim();
+
+  const liveUpiLink = useMemo(
+    () =>
+      buildUpiPaymentLink({
+        bakeryUpiId,
+        retailerName: target.retailerName,
+        amountInr: target.balanceInr,
+      }),
+    [bakeryUpiId, target.retailerName, target.balanceInr]
+  );
 
   const liveWhatsappUrl = useMemo(() => {
     const digits = normalizeWhatsAppDigits(phone);
@@ -79,16 +116,29 @@ export function WhatsAppNudgeModal({
       : `https://api.whatsapp.com/send?text=${encoded}`;
   }, [phone, message]);
 
-  const handleLanguageSwitch = (nextLang: NudgeLanguage) => {
-    setLanguage(nextLang);
+  const regenerateMessage = (nextLang: NudgeLanguage, nextUpiId: string) => {
     const regenerated = buildWhatsAppKhataNudge({
       retailerName: target.retailerName,
       balanceInr: target.balanceInr,
       recentItemsSummary: target.recentItemsSummary,
       language: nextLang,
       phone,
+      bakeryUpiId: nextUpiId,
+      creditPeriodDays: target.creditPeriodDays,
+      daysElapsed: target.daysElapsed,
+      daysRemaining: target.daysRemaining,
     });
     setMessage(regenerated.message);
+  };
+
+  const handleLanguageSwitch = (nextLang: NudgeLanguage) => {
+    setLanguage(nextLang);
+    regenerateMessage(nextLang, bakeryUpiId);
+  };
+
+  const handleUpiChange = (nextUpi: string) => {
+    setBakeryUpiId(nextUpi);
+    regenerateMessage(language, nextUpi);
   };
 
   const handleSavePhone = async () => {
@@ -105,13 +155,33 @@ export function WhatsAppNudgeModal({
     }
   };
 
+  const handleSaveUpiId = async () => {
+    const ok = await onSaveBakeryUpiId(bakeryUpiId.trim());
+    if (ok) {
+      setSavedUpiSnapshot(bakeryUpiId.trim());
+      setUpiSavedNotice(true);
+      setTimeout(() => setUpiSavedNotice(false), 2000);
+    }
+  };
+
   const handleCopyMessage = async () => {
     try {
       await navigator.clipboard.writeText(message);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedMessage(true);
+      setTimeout(() => setCopiedMessage(false), 2000);
     } catch {
-      // Fallback ignored in environments without clipboard permissions
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleCopyUpiLink = async () => {
+    if (!liveUpiLink) return;
+    try {
+      await navigator.clipboard.writeText(liveUpiLink);
+      setCopiedUpi(true);
+      setTimeout(() => setCopiedUpi(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
     }
   };
 
@@ -126,8 +196,19 @@ export function WhatsAppNudgeModal({
         if (ok) setSavedPhoneSnapshot(phone.trim());
       });
     }
+    if (upiDirty) {
+      void onSaveBakeryUpiId(bakeryUpiId.trim()).then((ok) => {
+        if (ok) setSavedUpiSnapshot(bakeryUpiId.trim());
+      });
+    }
     window.open(liveWhatsappUrl, "_blank", "noopener,noreferrer");
   };
+
+  const hasCountdown =
+    target.balanceInr > 0 &&
+    typeof target.daysElapsed === "number" &&
+    typeof target.daysRemaining === "number";
+  const periodDays = target.creditPeriodDays ?? DEFAULT_CREDIT_PERIOD_DAYS;
 
   return (
     <div
@@ -144,13 +225,29 @@ export function WhatsAppNudgeModal({
               <MessageCircle className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <h3 className="text-sm font-semibold text-[#202124] truncate">
                   WhatsApp Khata Nudge
                 </h3>
                 <span className="rounded-full bg-[#E6F4EA] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1E8E3E]">
                   ₹{target.balanceInr.toLocaleString("en-IN")} Due
                 </span>
+                {hasCountdown && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      target.daysRemaining! < 0
+                        ? "bg-[#FCE8E6] text-[#D93025]"
+                        : target.daysElapsed! >= 10 || target.daysRemaining! <= 5
+                        ? "bg-[#FEF7E0] text-[#B06000]"
+                        : "bg-[#E8F0FE] text-[#1A73E8]"
+                    }`}
+                  >
+                    <Clock className="h-2.5 w-2.5" />
+                    {target.daysRemaining! < 0
+                      ? `Overdue ${Math.abs(target.daysRemaining!)}d`
+                      : `Day ${target.daysElapsed}/${periodDays} • ${target.daysRemaining}d left`}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-[#5F6368] truncate">
                 {target.retailerName}
@@ -172,7 +269,7 @@ export function WhatsAppNudgeModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-3.5">
           {/* Language Switcher Pills */}
           <div>
             <label className="block text-[11px] font-semibold text-[#5F6368] mb-1.5">
@@ -199,52 +296,98 @@ export function WhatsAppNudgeModal({
             </div>
           </div>
 
-          {/* Optional Editable Phone Number */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label
-                htmlFor="nudge-retailer-phone"
-                className="text-[11px] font-semibold text-[#5F6368]"
-              >
-                Retailer WhatsApp Number (optional)
-              </label>
-              {contactSavedNotice && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1E8E3E]">
-                  <Check className="h-3 w-3" />
-                  Saved to Firestore
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Phone className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5F6368]" />
-                <input
-                  id="nudge-retailer-phone"
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+91 98450 12345"
-                  className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] pl-8 pr-3 py-2 text-xs font-mono text-[#202124] focus:border-[#1E8E3E] focus:outline-none"
-                />
-              </div>
-              {phoneDirty && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleSavePhone()}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-3 py-2 text-xs font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+          {/* Contact & Bakery UPI ID Row */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {/* Retailer Phone */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="nudge-retailer-phone"
+                  className="text-[11px] font-semibold text-[#5F6368]"
                 >
-                  <Save className="h-3.5 w-3.5" />
-                  Save
-                </button>
-              )}
+                  Retailer WhatsApp Number
+                </label>
+                {contactSavedNotice && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#1E8E3E]">
+                    <Check className="h-3 w-3" />
+                    Saved
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <Phone className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5F6368]" />
+                  <input
+                    id="nudge-retailer-phone"
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+91 98450 12345"
+                    className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] pl-8 pr-2.5 py-2 text-xs font-mono text-[#202124] focus:border-[#1E8E3E] focus:outline-none"
+                  />
+                </div>
+                {phoneDirty && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleSavePhone()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-2.5 py-2 text-[11px] font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Save className="h-3 w-3" />
+                    Save
+                  </button>
+                )}
+              </div>
             </div>
-            {!normalizeWhatsAppDigits(phone) && (
-              <p className="mt-1 text-[10px] text-[#5F6368]">
-                No phone number saved — &quot;Open WhatsApp&quot; will let you pick the contact inside WhatsApp.
-              </p>
-            )}
+
+            {/* Editable Bakery UPI ID */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="nudge-bakery-upi"
+                  className="text-[11px] font-semibold text-[#5F6368]"
+                >
+                  Your Bakery UPI ID
+                </label>
+                {upiSavedNotice && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#1E8E3E]">
+                    <Check className="h-3 w-3" />
+                    Saved
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <IndianRupee className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#1A73E8]" />
+                  <input
+                    id="nudge-bakery-upi"
+                    type="text"
+                    value={bakeryUpiId}
+                    onChange={(e) => handleUpiChange(e.target.value)}
+                    placeholder="nammafreshbakes@okicici"
+                    className="w-full rounded-xl border border-[#D2E3FC] bg-[#FFFFFF] pl-8 pr-2.5 py-2 text-xs font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                  />
+                </div>
+                {upiDirty && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleSaveUpiId()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-2 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Save className="h-3 w-3" />
+                    Save UPI
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
+
+          {!normalizeWhatsAppDigits(phone) && (
+            <p className="text-[10px] text-[#5F6368]">
+              No phone number saved — &quot;Open WhatsApp&quot; will let you pick the contact inside WhatsApp.
+            </p>
+          )}
 
           {/* Editable Message Preview */}
           <div>
@@ -252,11 +395,11 @@ export function WhatsAppNudgeModal({
               htmlFor="nudge-message-preview"
               className="block text-[11px] font-semibold text-[#5F6368] mb-1.5"
             >
-              Editable Message Preview
+              Editable Message Preview (with 15-Day Window &amp; UPI Link)
             </label>
             <textarea
               id="nudge-message-preview"
-              rows={6}
+              rows={7}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               className="w-full rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-3 text-xs leading-relaxed text-[#202124] focus:border-[#1E8E3E] focus:bg-[#FFFFFF] focus:outline-none"
@@ -269,22 +412,46 @@ export function WhatsAppNudgeModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+            className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
           >
             Close
           </button>
 
           <div className="flex flex-wrap items-center gap-2 ml-auto">
+            {liveUpiLink && (
+              <button
+                type="button"
+                onClick={() => void handleCopyUpiLink()}
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                  copiedUpi
+                    ? "border-[#CEEAD6] bg-[#E6F4EA] text-[#1E8E3E]"
+                    : "border-[#D2E3FC] bg-[#E8F0FE] text-[#1A73E8] hover:bg-[#D2E3FC]/70"
+                }`}
+              >
+                {copiedUpi ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#1E8E3E]" />
+                    UPI Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy UPI Link
+                  </>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleCopyMessage()}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                copied
+              className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                copiedMessage
                   ? "border-[#CEEAD6] bg-[#E6F4EA] text-[#1E8E3E]"
                   : "border-[#E8EAED] bg-[#FFFFFF] text-[#202124] hover:bg-[#F1F3F4]"
               }`}
             >
-              {copied ? (
+              {copiedMessage ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-[#1E8E3E]" />
                   Copied!

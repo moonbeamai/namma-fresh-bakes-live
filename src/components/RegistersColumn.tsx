@@ -21,8 +21,12 @@ import {
   MessageCircle,
   Activity,
   FileSpreadsheet,
+  BellRing,
+  Clock,
+  IndianRupee,
 } from "lucide-react";
 import { computeDailyProfitAndCashflowPulse } from "@/lib/dailyPulse";
+import { computeAllCreditReminders } from "@/lib/creditReminders";
 import type {
   ApprovalRequest,
   BakeryDatabase,
@@ -33,6 +37,7 @@ import type {
   Retailer,
   ScannedBillDocType,
   StorageBackend,
+  Supplier,
   UserRole,
 } from "@/types/bakery";
 
@@ -49,17 +54,12 @@ interface RegistersColumnProps {
     decision: "approved" | "rejected"
   ) => void;
   onPayBill: (billName: string) => void;
+  onLogSupplierPayment: (supplier: Supplier) => void;
   onOpenScanner: (defaultDocType?: ScannedBillDocType) => void;
   onOpenWhatsAppNudge: (retailer: Retailer) => void;
   onOpenDailyPulse: () => void;
   onOpenExport: () => void;
   isBusy: boolean;
-}
-
-function getOverdueDays(oldestUnpaidDate: string, balanceInr: number): number {
-  if (balanceInr <= 0 || !oldestUnpaidDate) return 0;
-  const diff = Date.now() - new Date(oldestUnpaidDate).getTime();
-  return Math.max(0, Math.floor(diff / 86400000));
 }
 
 function isCashFlowEntry(entry: KhataEntry): boolean {
@@ -76,6 +76,7 @@ export function RegistersColumn({
   onInventorySubTabChange,
   onResolveApproval,
   onPayBill,
+  onLogSupplierPayment,
   onOpenScanner,
   onOpenWhatsAppNudge,
   onOpenDailyPulse,
@@ -87,26 +88,37 @@ export function RegistersColumn({
   const pendingApprovals =
     db?.approval_queue.filter((req) => req.status === "pending") ?? [];
 
-  const overdueRetailerCount =
-    db?.retailers.filter(
-      (b) =>
-        getOverdueDays(b.oldest_unpaid_date, b.current_balance_inr) >
-        b.credit_cycle_days
-    ).length ?? 0;
+  const creditReminders = db ? computeAllCreditReminders(db) : null;
+  const supplierAlerts = creditReminders?.supplierPaymentReminders ?? [];
+  const retailerNudges = creditReminders?.retailersDueForNudge ?? [];
+  const hasOverdueRetailer = retailerNudges.some(
+    (r) => r.status === "overdue" || r.status === "due_today"
+  );
+  const hasUrgentSupplier = supplierAlerts.some(
+    (s) => s.tier === "overdue" || s.tier === "due_today" || s.tier === "due_3d"
+  );
 
   const tabs: {
     id: RegisterTab;
     label: string;
     icon: typeof Package;
     redBadge?: number;
+    badgeTone?: "red" | "amber";
   }[] = [
     { id: "inventory", label: "Inventory", icon: Package },
-    { id: "suppliers", label: "Suppliers", icon: Truck },
+    {
+      id: "suppliers",
+      label: "Suppliers",
+      icon: Truck,
+      redBadge: supplierAlerts.length > 0 ? supplierAlerts.length : undefined,
+      badgeTone: hasUrgentSupplier ? "red" : "amber",
+    },
     {
       id: "retailers",
       label: "Retailers",
       icon: Store,
-      redBadge: overdueRetailerCount > 0 ? overdueRetailerCount : undefined,
+      redBadge: retailerNudges.length > 0 ? retailerNudges.length : undefined,
+      badgeTone: hasOverdueRetailer ? "red" : "amber",
     },
     { id: "khata", label: "Khata", icon: BookOpen },
     { id: "bills", label: "Bills", icon: Receipt },
@@ -263,7 +275,13 @@ export function RegistersColumn({
                   <div className="relative flex items-center justify-center">
                     <Icon className="h-4 w-4" />
                     {tab.redBadge !== undefined && (
-                      <span className="absolute -right-2.5 -top-1.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[#D93025] px-1 text-[9px] font-bold leading-none text-white">
+                      <span
+                        className={`absolute -right-2.5 -top-1.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none text-white ${
+                          tab.badgeTone === "amber"
+                            ? "bg-[#E37400]"
+                            : "bg-[#D93025]"
+                        }`}
+                      >
                         {tab.redBadge}
                       </span>
                     )}
@@ -425,8 +443,76 @@ export function RegistersColumn({
             </div>
           ) : activeTab === "suppliers" ? (
             <div className="flex flex-col gap-2.5">
+              {/* Crisp White Owner Payment Reminders Alert Banner */}
+              {supplierAlerts.length > 0 && (
+                <div className="rounded-xl border border-[#FAD29C] bg-[#FEF7E0]/65 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <BellRing className="h-3.5 w-3.5 text-[#E37400]" />
+                      <span className="text-xs font-semibold text-[#202124]">
+                        Owner Payment Reminders (5d &amp; 3d Before Due)
+                      </span>
+                    </div>
+                    <span className="rounded-full bg-[#FFFFFF] px-2 py-0.5 text-[10px] font-semibold text-[#B06000] ring-1 ring-[#FAD29C]">
+                      {supplierAlerts.length} Due Soon
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    {supplierAlerts.map((alert) => {
+                      const supRecord = db.suppliers.find(
+                        (s) => s.supplier_id === alert.supplier_id
+                      );
+                      const isUrgent =
+                        alert.tier === "due_3d" ||
+                        alert.tier === "due_today" ||
+                        alert.tier === "overdue";
+                      return (
+                        <div
+                          key={`alert_${alert.supplier_id}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold text-[#202124]">
+                                {alert.name}
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  isUrgent
+                                    ? "bg-[#FCE8E6] text-[#D93025]"
+                                    : "bg-[#FEF7E0] text-[#B06000]"
+                                }`}
+                              >
+                                <Clock className="h-2.5 w-2.5" />
+                                {alert.badgeLabel}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] font-mono text-[#5F6368]">
+                              Payable: ₹{alert.balanceInr.toLocaleString("en-IN")}
+                            </div>
+                          </div>
+
+                          {supRecord && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onLogSupplierPayment(supRecord)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-1 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              <IndianRupee className="h-3 w-3" />
+                              Log Payment
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-[#5F6368]">
-                <span>Payables • Money to Give</span>
+                <span>Payables • Money to Give (15-Day Cycle)</span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -447,34 +533,71 @@ export function RegistersColumn({
 
               {db.suppliers.map((sup) => {
                 const hasPayable = sup.pending_payable_inr > 0;
+                const supMeta = creditReminders?.allSuppliers.find(
+                  (s) => s.supplier_id === sup.supplier_id
+                );
                 return (
                   <div
                     key={sup.supplier_id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/60 p-3"
+                    className={`rounded-xl border p-3 ${
+                      supMeta?.tone === "red"
+                        ? "border-[#FAD2CF] bg-[#FCE8E6]/30"
+                        : supMeta?.tone === "amber"
+                        ? "border-[#FAD29C] bg-[#FEF7E0]/35"
+                        : "border-[#E8EAED] bg-[#F8F9FA]/60"
+                    }`}
                   >
-                    <div>
-                      <div className="text-xs font-semibold text-[#202124]">
-                        {sup.name}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[#202124]">
+                            {sup.name}
+                          </span>
+                          {hasPayable && supMeta && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                supMeta.tone === "red"
+                                  ? "bg-[#FCE8E6] text-[#D93025]"
+                                  : supMeta.tone === "amber"
+                                  ? "bg-[#FEF7E0] text-[#B06000]"
+                                  : "bg-[#E6F4EA] text-[#1E8E3E]"
+                              }`}
+                            >
+                              <Clock className="h-2.5 w-2.5" />
+                              {supMeta.shortLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#5F6368]">
+                          {sup.items_supplied}
+                        </div>
+                        <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#1A73E8]">
+                          <Phone className="h-3 w-3" />
+                          {sup.phone}
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#5F6368]">
-                        {sup.items_supplied}
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-1 font-mono text-xs font-bold ${
+                            hasPayable
+                              ? "bg-[#FCE8E6] text-[#D93025]"
+                              : "bg-[#E6F4EA] text-[#1E8E3E]"
+                          }`}
+                        >
+                          To Pay: ₹
+                          {sup.pending_payable_inr.toLocaleString("en-IN")}
+                        </span>
+                        {hasPayable && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onLogSupplierPayment(sup)}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-2.5 py-0.5 text-[10px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            Log Payment
+                          </button>
+                        )}
                       </div>
-                      <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#1A73E8]">
-                        <Phone className="h-3 w-3" />
-                        {sup.phone}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-1 font-mono text-xs font-bold ${
-                          hasPayable
-                            ? "bg-[#FCE8E6] text-[#D93025]"
-                            : "bg-[#E6F4EA] text-[#1E8E3E]"
-                        }`}
-                      >
-                        To Pay: ₹
-                        {sup.pending_payable_inr.toLocaleString("en-IN")}
-                      </span>
                     </div>
                   </div>
                 );
@@ -493,13 +616,11 @@ export function RegistersColumn({
               </div>
 
               {db.retailers.map((buyer) => {
-                const overdueDays = getOverdueDays(
-                  buyer.oldest_unpaid_date,
-                  buyer.current_balance_inr
+                const buyerMeta = creditReminders?.allRetailers.find(
+                  (r) => r.buyer_id === buyer.buyer_id
                 );
-                const isOverdue =
-                  buyer.current_balance_inr > 0 &&
-                  overdueDays > buyer.credit_cycle_days;
+                const isOverdue = buyerMeta?.status === "overdue" || buyerMeta?.status === "due_today";
+                const isNudgeDue = buyerMeta?.status === "friendly_nudge_due";
                 const pct = Math.min(
                   100,
                   Math.round(
@@ -513,22 +634,35 @@ export function RegistersColumn({
                     className={`rounded-xl border p-3 ${
                       isOverdue
                         ? "border-[#FAD2CF] bg-[#FCE8E6]/35"
+                        : isNudgeDue
+                        ? "border-[#FAD29C] bg-[#FEF7E0]/35"
                         : "border-[#E8EAED] bg-[#F8F9FA]/60"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-xs font-semibold text-[#202124]">
                             {buyer.name}
                           </span>
-                          {isOverdue ? (
-                            <span className="inline-flex items-center rounded-full bg-[#FCE8E6] px-2 py-0.5 text-[10px] font-semibold text-[#D93025]">
-                              {overdueDays}d Overdue (&gt;{buyer.credit_cycle_days}d)
+                          {buyer.current_balance_inr <= 0 ? (
+                            <span className="inline-flex items-center rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
+                              Settled (₹0)
+                            </span>
+                          ) : isOverdue ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#FCE8E6] px-2 py-0.5 text-[10px] font-semibold text-[#D93025]">
+                              <Clock className="h-2.5 w-2.5" />
+                              {buyerMeta?.badgeLabel}
+                            </span>
+                          ) : isNudgeDue ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF7E0] px-2 py-0.5 text-[10px] font-semibold text-[#B06000] ring-1 ring-[#FAD29C]">
+                              <Clock className="h-2.5 w-2.5" />
+                              {buyerMeta?.shortLabel} · Friendly Nudge Due
                             </span>
                           ) : (
-                            <span className="inline-flex items-center rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
-                              {overdueDays}d · Within Cycle
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-medium text-[#1E8E3E]">
+                              <Clock className="h-2.5 w-2.5" />
+                              {buyerMeta?.shortLabel ?? "Within Cycle"}
                             </span>
                           )}
                         </div>
@@ -561,7 +695,7 @@ export function RegistersColumn({
                         className={`h-full rounded-full transition-all ${
                           isOverdue
                             ? "bg-[#D93025]"
-                            : pct > 80
+                            : isNudgeDue || pct > 80
                             ? "bg-[#F9AB00]"
                             : "bg-[#1E8E3E]"
                         }`}

@@ -6,6 +6,7 @@ import {
   commitScannedBill,
   dispatchOvernightOrders,
   getBakeryState,
+  getCreditReminders,
   getDailyProfitAndCashflowPulse,
   getGstAndAccountantSummary,
   getInventoryStatus,
@@ -18,6 +19,7 @@ import {
   requestOwnerApproval,
   resolveApprovalRequest,
   undoLastAction,
+  updateBakeryUpiId,
   updateRetailerContact,
   type KhataPaymentMode,
   type NudgeLanguage,
@@ -256,6 +258,21 @@ export async function POST(request: Request) {
 
       case "getGstAndAccountantSummary": {
         const outcome = await getGstAndAccountantSummary();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getCreditReminders": {
+        const outcome = await getCreditReminders();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "updateBakeryUpiId": {
+        const bakeryUpiId = str(args, "bakeryUpiId") || str(args, "upiId");
+        const outcome = await updateBakeryUpiId(bakeryUpiId);
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });

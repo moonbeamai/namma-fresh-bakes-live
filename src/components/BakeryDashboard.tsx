@@ -28,6 +28,10 @@ import {
   type GuidedDemoStep,
 } from "@/lib/guidedDemoSteps";
 import {
+  computeCreditCountdown,
+  DEFAULT_BAKERY_UPI_ID,
+} from "@/lib/creditReminders";
+import {
   LiveVoiceClient,
   type LiveConnectionState,
   type LiveToolApiResponse,
@@ -46,6 +50,7 @@ import type {
   Retailer,
   ScannedBillDocType,
   StorageBackend,
+  Supplier,
   UndoRecord,
   UserRole,
 } from "@/types/bakery";
@@ -520,6 +525,22 @@ export function BakeryDashboard() {
           const balanceInr = Number(result.balanceInr ?? 0);
           const phone = String(result.phone ?? "");
           const recentItemsSummary = String(result.recentItemsSummary ?? "");
+          const creditPeriodDays =
+            result.creditPeriodDays !== undefined
+              ? Number(result.creditPeriodDays)
+              : undefined;
+          const daysElapsed =
+            result.daysElapsed !== undefined
+              ? Number(result.daysElapsed)
+              : undefined;
+          const daysRemaining =
+            result.daysRemaining !== undefined
+              ? Number(result.daysRemaining)
+              : undefined;
+          const bakeryUpiId =
+            typeof result.bakeryUpiId === "string"
+              ? result.bakeryUpiId
+              : res.state?.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID;
           const langRaw = String(result.language ?? "kn");
           const language: NudgeLanguage =
             langRaw === "hi" || langRaw === "en" ? langRaw : "kn";
@@ -530,7 +551,7 @@ export function BakeryDashboard() {
             language === "kn" ? "Kannada" : language === "hi" ? "Hindi" : "English"
           } Khata reminder for ₹${balanceInr.toLocaleString(
             "en-IN"
-          )} and opened preview modal.`;
+          )} with UPI link and opened preview modal.`;
           setActiveTab("retailers");
           setNudgeTarget({
             buyerId,
@@ -539,9 +560,49 @@ export function BakeryDashboard() {
             phone,
             recentItemsSummary,
             language,
+            creditPeriodDays,
+            daysElapsed,
+            daysRemaining,
+            bakeryUpiId,
             initialMessage,
             openedAt: Date.now(),
           });
+        } else if (toolName === "getCreditReminders" && res.ok) {
+          const retNudges = Array.isArray(result.retailersDueForNudge)
+            ? (result.retailersDueForNudge as Array<Record<string, unknown>>)
+            : [];
+          const supAlerts = Array.isArray(result.supplierPaymentReminders)
+            ? (result.supplierPaymentReminders as Array<Record<string, unknown>>)
+            : [];
+          title = `15-Day Credit Reminders (${retNudges.length} Collect · ${supAlerts.length} Pay)`;
+          summary = `Retailer nudges due: ${
+            retNudges.length > 0
+              ? retNudges
+                  .map(
+                    (r) =>
+                      `${String(r.name ?? "")} (₹${Number(
+                        r.balanceInr ?? 0
+                      ).toLocaleString("en-IN")}, ${String(
+                        r.shortLabel ?? ""
+                      )})`
+                  )
+                  .join(" · ")
+              : "None"
+          }. Supplier dues ≤5d: ${
+            supAlerts.length > 0
+              ? supAlerts
+                  .map(
+                    (s) =>
+                      `${String(s.name ?? "")} (₹${Number(
+                        s.balanceInr ?? 0
+                      ).toLocaleString("en-IN")}, ${String(
+                        s.shortLabel ?? ""
+                      )})`
+                  )
+                  .join(" · ")
+              : "None"
+          }.`;
+          setActiveTab(supAlerts.length > 0 ? "suppliers" : "retailers");
         }
 
         upsertFeedItem({
@@ -1464,6 +1525,14 @@ export function BakeryDashboard() {
           new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
       )[0];
 
+    const countdown = computeCreditCountdown({
+      balanceInr: retailer.current_balance_inr,
+      creditPeriodDays: retailer.creditPeriodDays ?? retailer.credit_cycle_days,
+      creditStartDate: retailer.creditStartDate,
+      fallbackStartDate: retailer.oldest_unpaid_date,
+      partyType: "retailer",
+    });
+
     setNudgeTarget({
       buyerId: retailer.buyer_id,
       retailerName: retailer.name,
@@ -1471,6 +1540,10 @@ export function BakeryDashboard() {
       phone: retailer.phone ?? "",
       recentItemsSummary: latestSale?.description ?? "",
       language: retailer.preferredLanguage ?? "kn",
+      creditPeriodDays: countdown.creditPeriodDays,
+      daysElapsed: countdown.daysElapsed,
+      daysRemaining: countdown.daysRemaining,
+      bakeryUpiId: db?.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID,
       openedAt: Date.now(),
     });
   };
@@ -1483,6 +1556,76 @@ export function BakeryDashboard() {
   }): Promise<boolean> => {
     const res = await callTool("updateRetailerContact", payload);
     return Boolean(res.ok);
+  };
+
+  const handleSaveBakeryUpiId = async (upiId: string): Promise<boolean> => {
+    const res = await callTool("updateBakeryUpiId", { bakeryUpiId: upiId });
+    return Boolean(res.ok);
+  };
+
+  const handleLogSupplierPayment = async (supplier: Supplier) => {
+    if (isBusy || supplier.pending_payable_inr <= 0) return;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+    const amount = supplier.pending_payable_inr;
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "log_stock_or_payment",
+      title: `Recording Supplier Payment · ${supplier.name}`,
+      summary: `Paying ₹${amount.toLocaleString("en-IN")} via UPI & clearing 15-day payable...`,
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        party_name: string;
+        amount_inr: number;
+        remaining_payable_inr: number;
+        entry: { txn_id: string };
+      }>("log_stock_or_payment", {
+        action_type: "supplier_payment",
+        party_name: supplier.name,
+        item_or_mode: "UPI",
+        qty_or_amount: amount,
+      });
+
+      if (res.ok && res.result) {
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_stock_or_payment",
+          title: `Supplier Paid · ${res.result.party_name}`,
+          summary: `Paid ₹${res.result.amount_inr.toLocaleString(
+            "en-IN"
+          )} via UPI. Remaining payable: ₹${res.result.remaining_payable_inr.toLocaleString(
+            "en-IN"
+          )}.`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            txn: res.result.entry.txn_id,
+            to_pay: `₹${res.result.remaining_payable_inr.toLocaleString(
+              "en-IN"
+            )}`,
+          },
+        });
+      } else {
+        upsertFeedItem({
+          id: feedId,
+          tool: "log_stock_or_payment",
+          title: "Supplier Payment Failed",
+          summary: res.error ?? "Unable to log supplier payment.",
+          status: "blocked",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const closeAllTourModals = () => {
@@ -1834,6 +1977,7 @@ export function BakeryDashboard() {
               onInventorySubTabChange={setInventorySubTab}
               onResolveApproval={handleResolveApproval}
               onPayBill={handlePayBill}
+              onLogSupplierPayment={(sup) => void handleLogSupplierPayment(sup)}
               onOpenScanner={handleOpenScanner}
               onOpenWhatsAppNudge={handleOpenWhatsAppNudge}
               onOpenDailyPulse={() => setDailyPulseOpen(true)}
@@ -1864,6 +2008,7 @@ export function BakeryDashboard() {
           isBusy={isBusy}
           onClose={() => setNudgeTarget(null)}
           onSaveContact={handleSaveRetailerContact}
+          onSaveBakeryUpiId={handleSaveBakeryUpiId}
         />
       )}
 

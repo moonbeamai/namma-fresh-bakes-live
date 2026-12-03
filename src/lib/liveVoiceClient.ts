@@ -514,6 +514,10 @@ export class LiveVoiceClient {
             toolName = "getGstAndAccountantSummary";
             toolArgs = {};
             break;
+          case "getCreditReminders":
+            toolName = "getCreditReminders";
+            toolArgs = {};
+            break;
           case "captureOvernightOrder":
             toolName = "captureOvernightOrder";
             toolArgs = {

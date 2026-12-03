@@ -13,6 +13,7 @@ import {
   Mic,
   ClipboardList,
 } from "lucide-react";
+import { computeAllCreditReminders } from "@/lib/creditReminders";
 import type { BakeryDatabase, UserRole } from "@/types/bakery";
 
 interface OvernightOrdersBarProps {
@@ -105,6 +106,12 @@ export function OvernightOrdersBar({
   const totalPendingValue = useMemo(
     () => pendingOrders.reduce((sum, order) => sum + order.totalAmount, 0),
     [pendingOrders]
+  );
+
+  const supplierAlertsCount = useMemo(
+    () =>
+      db ? computeAllCreditReminders(db).supplierPaymentReminders.length : 0,
+    [db]
   );
 
   const aggregatedItems = useMemo(() => {
@@ -268,6 +275,12 @@ export function OvernightOrdersBar({
               {totalPendingValue > 0 && (
                 <span className="inline-flex items-center rounded-full bg-[#F8F9FA] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#202124] ring-1 ring-[#E8EAED]">
                   ₹{totalPendingValue.toLocaleString("en-IN")}
+                </span>
+              )}
+              {supplierAlertsCount > 0 && (
+                <span className="inline-flex items-center rounded-full bg-[#FCE8E6] px-2.5 py-0.5 text-[11px] font-semibold text-[#D93025] ring-1 ring-[#FAD2CF]">
+                  {supplierAlertsCount} Supplier{" "}
+                  {supplierAlertsCount === 1 ? "Due" : "Dues"} ≤5d
                 </span>
               )}
             </div>

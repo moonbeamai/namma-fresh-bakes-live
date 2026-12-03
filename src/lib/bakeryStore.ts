@@ -17,16 +17,38 @@ import {
   computeGstAndAccountantSummary,
   type GstAndAccountantSummary,
 } from "@/lib/accountingExport";
+import {
+  computeAllCreditReminders,
+  computeCreditCountdown,
+  DEFAULT_BAKERY_UPI_ID,
+  DEFAULT_CREDIT_PERIOD_DAYS,
+  type AllCreditRemindersSummary,
+  type CreditBadgeTone,
+  type CreditCountdownMetrics,
+  type CreditCountdownStatus,
+  type RetailerCreditReminderItem,
+  type SupplierCreditReminderItem,
+} from "@/lib/creditReminders";
 
 export {
   buildWhatsAppKhataNudge,
+  computeAllCreditReminders,
+  computeCreditCountdown,
   computeDailyProfitAndCashflowPulse,
   computeGstAndAccountantSummary,
+  DEFAULT_BAKERY_UPI_ID,
+  DEFAULT_CREDIT_PERIOD_DAYS,
+  type AllCreditRemindersSummary,
   type BuildWhatsAppKhataNudgeInput,
+  type CreditBadgeTone,
+  type CreditCountdownMetrics,
+  type CreditCountdownStatus,
   type DailyProfitAndCashflowPulse,
   type DailyWorkingCapitalSnapshot,
   type GstAndAccountantSummary,
   type NudgeLanguage,
+  type RetailerCreditReminderItem,
+  type SupplierCreditReminderItem,
   type WhatsAppKhataNudgeResult,
 };
 
@@ -58,6 +80,8 @@ export interface Supplier {
   items_supplied: string;
   phone: string;
   pending_payable_inr: number;
+  creditPeriodDays?: number;
+  creditStartDate?: string;
 }
 
 export interface Retailer {
@@ -69,6 +93,8 @@ export interface Retailer {
   oldest_unpaid_date: string;
   phone?: string;
   preferredLanguage?: NudgeLanguage;
+  creditPeriodDays?: number;
+  creditStartDate?: string;
 }
 
 export type KhataDirection = "in" | "out";
@@ -194,6 +220,7 @@ export interface UndoRecord {
   bill_id?: string;
   amount_inr?: number;
   prev_oldest_unpaid_date?: string;
+  prev_credit_start_date?: string;
   prev_bill_status?: UtilityBillStatus;
   prev_bill_amount_inr?: number;
   scanned_raw_deltas?: ScannedRawDelta[];
@@ -210,6 +237,7 @@ export interface BakeryDatabase {
   approval_queue: ApprovalRequest[];
   utility_bills: UtilityBill[];
   overnight_orders: OvernightOrder[];
+  bakeryUpiId?: string;
   undo_stack?: UndoRecord[];
 }
 
@@ -228,6 +256,7 @@ const COLLECTIONS = {
 } as const;
 
 const UNDO_META_DOC_ID = "undo_stack";
+const SETTINGS_META_DOC_ID = "settings";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = path.join(DATA_DIR, "bakery-db.json");
@@ -332,6 +361,8 @@ export function createSeedDatabase(): BakeryDatabase {
         items_supplied: "Maida & Sugar",
         phone: "+91 98450 11223",
         pending_payable_inr: 18500,
+        creditPeriodDays: 15,
+        creditStartDate: daysFromToday(-10),
       },
       {
         supplier_id: "sup_nandini",
@@ -339,6 +370,8 @@ export function createSeedDatabase(): BakeryDatabase {
         items_supplied: "Ghee & Butter",
         phone: "+91 98450 22334",
         pending_payable_inr: 9200,
+        creditPeriodDays: 15,
+        creditStartDate: daysFromToday(-12),
       },
       {
         supplier_id: "sup_metro",
@@ -346,6 +379,8 @@ export function createSeedDatabase(): BakeryDatabase {
         items_supplied: "Oil & Packaging",
         phone: "+91 98450 33445",
         pending_payable_inr: 4200,
+        creditPeriodDays: 15,
+        creditStartDate: daysFromToday(-5),
       },
     ],
     retailers: [
@@ -355,9 +390,11 @@ export function createSeedDatabase(): BakeryDatabase {
         credit_limit_inr: 10000,
         credit_cycle_days: 15,
         current_balance_inr: 4200,
-        oldest_unpaid_date: daysFromToday(-18),
+        oldest_unpaid_date: daysFromToday(-10),
         phone: "+91 98450 44112",
         preferredLanguage: "kn",
+        creditPeriodDays: 15,
+        creditStartDate: daysFromToday(-10),
       },
       {
         buyer_id: "buy_ganesh_tea",
@@ -368,6 +405,8 @@ export function createSeedDatabase(): BakeryDatabase {
         oldest_unpaid_date: daysFromToday(-5),
         phone: "+91 98450 55223",
         preferredLanguage: "kn",
+        creditPeriodDays: 15,
+        creditStartDate: daysFromToday(-5),
       },
       {
         buyer_id: "buy_sri_sai",
@@ -375,9 +414,11 @@ export function createSeedDatabase(): BakeryDatabase {
         credit_limit_inr: 15000,
         credit_cycle_days: 15,
         current_balance_inr: 6500,
-        oldest_unpaid_date: daysFromToday(-10),
+        oldest_unpaid_date: daysFromToday(-12),
         phone: "+91 98450 66334",
         preferredLanguage: "en",
+        creditPeriodDays: 15,
+        creditStartDate: daysFromToday(-12),
       },
       {
         buyer_id: "buy_sri_krishna",
@@ -388,6 +429,8 @@ export function createSeedDatabase(): BakeryDatabase {
         oldest_unpaid_date: "",
         phone: "+91 98450 77445",
         preferredLanguage: "kn",
+        creditPeriodDays: 15,
+        creditStartDate: "",
       },
     ],
     khata_entries: [
@@ -400,7 +443,7 @@ export function createSeedDatabase(): BakeryDatabase {
         amount_inr: 4200,
         payment_mode: "Credit",
         status: "committed",
-        created_at: daysFromToday(-18),
+        created_at: daysFromToday(-10),
       },
       {
         txn_id: "txn_seed_002",
@@ -495,6 +538,7 @@ export function createSeedDatabase(): BakeryDatabase {
         createdAt: daysFromToday(-1),
       },
     ],
+    bakeryUpiId: DEFAULT_BAKERY_UPI_ID,
     undo_stack: [],
   };
 }
@@ -526,6 +570,9 @@ async function ensureLocalDatabaseFile(): Promise<BakeryDatabase> {
     if (isValidDatabase(parsed)) {
       if (!Array.isArray(parsed.undo_stack)) {
         parsed.undo_stack = [];
+      }
+      if (!parsed.bakeryUpiId) {
+        parsed.bakeryUpiId = DEFAULT_BAKERY_UPI_ID;
       }
       return parsed;
     }
@@ -666,6 +713,11 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     ref: fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID),
     data: { records: [] },
   });
+  ops.push({
+    type: "set",
+    ref: fsDb.collection(COLLECTIONS.meta).doc(SETTINGS_META_DOC_ID),
+    data: { bakeryUpiId: seed.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID },
+  });
 
   await commitBatchOps(fsDb, ops);
   return seed;
@@ -715,6 +767,7 @@ async function readFirestoreDatabase(
     billSnap,
     overnightSnap,
     undoDoc,
+    settingsDoc,
   ] = await Promise.all([
     fsDb.collection(COLLECTIONS.raw_materials).get(),
     fsDb.collection(COLLECTIONS.baked_products).get(),
@@ -725,6 +778,7 @@ async function readFirestoreDatabase(
     fsDb.collection(COLLECTIONS.utility_bills).get(),
     fsDb.collection(COLLECTIONS.overnight_orders).get(),
     fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID).get(),
+    fsDb.collection(COLLECTIONS.meta).doc(SETTINGS_META_DOC_ID).get(),
   ]);
 
   if (
@@ -783,6 +837,8 @@ async function readFirestoreDatabase(
     );
   const undoData = undoDoc.data() as { records?: UndoRecord[] } | undefined;
   const undo_stack = Array.isArray(undoData?.records) ? undoData.records : [];
+  const settingsData = settingsDoc.data() as { bakeryUpiId?: string } | undefined;
+  const bakeryUpiId = settingsData?.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID;
 
   return {
     raw_materials,
@@ -793,6 +849,7 @@ async function readFirestoreDatabase(
     approval_queue,
     utility_bills,
     overnight_orders,
+    bakeryUpiId,
     undo_stack,
   };
 }
@@ -1262,10 +1319,14 @@ function applyCreditSaleMutation(
   const amountInr = Math.round(item.selling_price_inr * qty);
   const nowIso = new Date().toISOString();
   const prevOldestDate = buyer.oldest_unpaid_date;
+  const prevCreditStartDate = buyer.creditStartDate;
 
-  if (buyer.current_balance_inr <= 0) {
+  if (buyer.current_balance_inr <= 0 || !buyer.creditStartDate) {
     buyer.oldest_unpaid_date = nowIso;
+    buyer.creditStartDate = nowIso;
   }
+  buyer.creditPeriodDays =
+    buyer.creditPeriodDays ?? buyer.credit_cycle_days ?? DEFAULT_CREDIT_PERIOD_DAYS;
   buyer.current_balance_inr += amountInr;
   item.qty_in_stock -= qty;
 
@@ -1292,6 +1353,7 @@ function applyCreditSaleMutation(
     buyer_id: buyer.buyer_id,
     amount_inr: amountInr,
     prev_oldest_unpaid_date: prevOldestDate,
+    prev_credit_start_date: prevCreditStartDate,
   };
 
   db.undo_stack = db.undo_stack ?? [];
@@ -1347,10 +1409,20 @@ export async function commitCreditSale(
         const updatedUndo: UndoRecord = {
           ...undoRecord,
           prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date,
+          prev_credit_start_date: freshBuyer.creditStartDate ?? "",
         };
+        const shouldResetStart =
+          freshBuyer.current_balance_inr <= 0 || !freshBuyer.creditStartDate;
 
         tx.update(buyerRef, {
           current_balance_inr: freshBuyer.current_balance_inr + entry.amount_inr,
+          creditPeriodDays:
+            freshBuyer.creditPeriodDays ??
+            freshBuyer.credit_cycle_days ??
+            DEFAULT_CREDIT_PERIOD_DAYS,
+          creditStartDate: shouldResetStart
+            ? entry.created_at
+            : freshBuyer.creditStartDate,
           oldest_unpaid_date:
             freshBuyer.current_balance_inr <= 0
               ? entry.created_at
@@ -1498,9 +1570,18 @@ export async function resolveApprovalRequest(
         }
 
         const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+        const shouldResetStart =
+          freshBuyer.current_balance_inr <= 0 || !freshBuyer.creditStartDate;
         tx.update(reqRef, { status: "approved" });
         tx.update(buyerRef, {
           current_balance_inr: freshBuyer.current_balance_inr + entry.amount_inr,
+          creditPeriodDays:
+            freshBuyer.creditPeriodDays ??
+            freshBuyer.credit_cycle_days ??
+            DEFAULT_CREDIT_PERIOD_DAYS,
+          creditStartDate: shouldResetStart
+            ? entry.created_at
+            : freshBuyer.creditStartDate,
           oldest_unpaid_date:
             freshBuyer.current_balance_inr <= 0
               ? entry.created_at
@@ -1513,7 +1594,11 @@ export async function resolveApprovalRequest(
         tx.set(undoRef, {
           records: [
             ...existingUndo,
-            { ...undoRecord, prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date },
+            {
+              ...undoRecord,
+              prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date,
+              prev_credit_start_date: freshBuyer.creditStartDate ?? "",
+            },
           ],
         });
       });
@@ -1595,6 +1680,7 @@ export async function logStockOrPayment(
       }
       const supplier = findByName(db.suppliers, partyName || rawItem.preferred_supplier);
       const addedValueInr = Math.round(rawItem.purchase_cost_inr * qtyOrAmount);
+      const nowIso = new Date().toISOString();
       const undoRecord: UndoRecord = {
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "supplier_stock_in",
@@ -1603,6 +1689,7 @@ export async function logStockOrPayment(
         qty: qtyOrAmount,
         supplier_id: supplier?.supplier_id,
         amount_inr: addedValueInr,
+        prev_credit_start_date: supplier?.creditStartDate ?? "",
       };
 
       if (fsDb) {
@@ -1629,14 +1716,27 @@ export async function logStockOrPayment(
           newQty = freshItem.qty_in_stock + qtyOrAmount;
           tx.update(itemRef, { qty_in_stock: newQty });
 
+          let finalUndoRecord = undoRecord;
           if (supRef && supSnap?.exists) {
             const freshSup = supSnap.data() as Supplier;
             newPayable = freshSup.pending_payable_inr + addedValueInr;
-            tx.update(supRef, { pending_payable_inr: newPayable });
+            const shouldResetSupStart =
+              freshSup.pending_payable_inr <= 0 || !freshSup.creditStartDate;
+            finalUndoRecord = {
+              ...undoRecord,
+              prev_credit_start_date: freshSup.creditStartDate ?? "",
+            };
+            tx.update(supRef, {
+              pending_payable_inr: newPayable,
+              creditPeriodDays: freshSup.creditPeriodDays ?? DEFAULT_CREDIT_PERIOD_DAYS,
+              creditStartDate: shouldResetSupStart
+                ? nowIso
+                : freshSup.creditStartDate,
+            });
           }
 
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
-          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+          tx.set(undoRef, { records: [...existingUndo, finalUndoRecord] });
         });
 
         const state = await readFirestoreDatabase(fsDb, false);
@@ -1655,6 +1755,11 @@ export async function logStockOrPayment(
 
       rawItem.qty_in_stock += qtyOrAmount;
       if (supplier) {
+        if (supplier.pending_payable_inr <= 0 || !supplier.creditStartDate) {
+          supplier.creditStartDate = nowIso;
+        }
+        supplier.creditPeriodDays =
+          supplier.creditPeriodDays ?? DEFAULT_CREDIT_PERIOD_DAYS;
         supplier.pending_payable_inr += addedValueInr;
       }
       db.undo_stack.push(undoRecord);
@@ -1773,9 +1878,13 @@ export async function logStockOrPayment(
             txn_id: txnId,
             supplier_id: freshSup.supplier_id,
             amount_inr: actualPaid,
+            prev_credit_start_date: freshSup.creditStartDate ?? "",
           };
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
-          tx.update(supRef, { pending_payable_inr: remainingPayable });
+          tx.update(supRef, {
+            pending_payable_inr: remainingPayable,
+            ...(remainingPayable === 0 ? { creditStartDate: "" } : {}),
+          });
           tx.set(khataRef, { ...entry });
           tx.set(undoRef, { records: [...existingUndo, undoRecord] });
         });
@@ -1792,8 +1901,12 @@ export async function logStockOrPayment(
         };
       }
 
+      const prevSupStartDate = supplier.creditStartDate ?? "";
       const actualPaid = Math.min(requestedPay, supplier.pending_payable_inr || requestedPay);
       supplier.pending_payable_inr = Math.max(0, supplier.pending_payable_inr - actualPaid);
+      if (supplier.pending_payable_inr === 0) {
+        supplier.creditStartDate = "";
+      }
       const entry: KhataEntry = {
         txn_id: txnId,
         direction: "out",
@@ -1813,6 +1926,7 @@ export async function logStockOrPayment(
         txn_id: entry.txn_id,
         supplier_id: supplier.supplier_id,
         amount_inr: actualPaid,
+        prev_credit_start_date: prevSupStartDate,
       });
       await writeLocalDatabase(db);
       return {
@@ -1851,6 +1965,7 @@ export async function logStockOrPayment(
             throw new Error(`Retailer "${buyer.name}" missing in Firestore.`);
           }
           const prevOldestDate = freshBuyer.oldest_unpaid_date;
+          const prevCreditStartDate = freshBuyer.creditStartDate ?? "";
           remainingBalance = Math.max(0, freshBuyer.current_balance_inr - paymentInr);
           entry = {
             txn_id: txnId,
@@ -1871,11 +1986,13 @@ export async function logStockOrPayment(
             buyer_id: freshBuyer.buyer_id,
             amount_inr: paymentInr,
             prev_oldest_unpaid_date: prevOldestDate,
+            prev_credit_start_date: prevCreditStartDate,
           };
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
           tx.update(buyerRef, {
             current_balance_inr: remainingBalance,
-            oldest_unpaid_date: remainingBalance === 0 ? nowIso : prevOldestDate,
+            oldest_unpaid_date: remainingBalance === 0 ? "" : prevOldestDate,
+            creditStartDate: remainingBalance === 0 ? "" : prevCreditStartDate,
           });
           tx.set(khataRef, { ...entry });
           tx.set(undoRef, { records: [...existingUndo, undoRecord] });
@@ -1894,9 +2011,11 @@ export async function logStockOrPayment(
       }
 
       const prevOldestDate = buyer.oldest_unpaid_date;
+      const prevCreditStartDate = buyer.creditStartDate ?? "";
       buyer.current_balance_inr = Math.max(0, buyer.current_balance_inr - paymentInr);
       if (buyer.current_balance_inr === 0) {
-        buyer.oldest_unpaid_date = nowIso;
+        buyer.oldest_unpaid_date = "";
+        buyer.creditStartDate = "";
       }
       const entry: KhataEntry = {
         txn_id: txnId,
@@ -1918,6 +2037,7 @@ export async function logStockOrPayment(
         buyer_id: buyer.buyer_id,
         amount_inr: paymentInr,
         prev_oldest_unpaid_date: prevOldestDate,
+        prev_credit_start_date: prevCreditStartDate,
       });
       await writeLocalDatabase(db);
       return {
@@ -2252,10 +2372,18 @@ export async function undoLastAction() {
             case "retailer_credit_sale": {
               if (buyerRef && buyerSnap?.exists && record.amount_inr) {
                 const b = buyerSnap.data() as Retailer;
+                const nextBal = Math.max(0, b.current_balance_inr - record.amount_inr);
                 tx.update(buyerRef, {
-                  current_balance_inr: Math.max(0, b.current_balance_inr - record.amount_inr),
-                  ...(record.prev_oldest_unpaid_date
+                  current_balance_inr: nextBal,
+                  ...(record.prev_oldest_unpaid_date !== undefined
                     ? { oldest_unpaid_date: record.prev_oldest_unpaid_date }
+                    : nextBal === 0
+                    ? { oldest_unpaid_date: "" }
+                    : {}),
+                  ...(record.prev_credit_start_date !== undefined
+                    ? { creditStartDate: record.prev_credit_start_date }
+                    : nextBal === 0
+                    ? { creditStartDate: "" }
                     : {}),
                 });
               }
@@ -2274,11 +2402,14 @@ export async function undoLastAction() {
               }
               if (supRef && supSnap?.exists && record.amount_inr) {
                 const s = supSnap.data() as Supplier;
+                const nextPayable = Math.max(0, s.pending_payable_inr - record.amount_inr);
                 tx.update(supRef, {
-                  pending_payable_inr: Math.max(
-                    0,
-                    s.pending_payable_inr - record.amount_inr
-                  ),
+                  pending_payable_inr: nextPayable,
+                  ...(record.prev_credit_start_date !== undefined
+                    ? { creditStartDate: record.prev_credit_start_date }
+                    : nextPayable === 0
+                    ? { creditStartDate: "" }
+                    : {}),
                 });
               }
               break;
@@ -2297,6 +2428,9 @@ export async function undoLastAction() {
                 const s = supSnap.data() as Supplier;
                 tx.update(supRef, {
                   pending_payable_inr: s.pending_payable_inr + record.amount_inr,
+                  ...(record.prev_credit_start_date
+                    ? { creditStartDate: record.prev_credit_start_date }
+                    : {}),
                 });
               }
               break;
@@ -2308,6 +2442,9 @@ export async function undoLastAction() {
                   current_balance_inr: b.current_balance_inr + record.amount_inr,
                   ...(record.prev_oldest_unpaid_date
                     ? { oldest_unpaid_date: record.prev_oldest_unpaid_date }
+                    : {}),
+                  ...(record.prev_credit_start_date
+                    ? { creditStartDate: record.prev_credit_start_date }
                     : {}),
                 });
               }
@@ -2343,11 +2480,17 @@ export async function undoLastAction() {
                 ) {
                   tx.delete(supRef);
                 } else {
+                  const nextPayable = Math.max(
+                    0,
+                    s.pending_payable_inr - record.amount_inr
+                  );
                   tx.update(supRef, {
-                    pending_payable_inr: Math.max(
-                      0,
-                      s.pending_payable_inr - record.amount_inr
-                    ),
+                    pending_payable_inr: nextPayable,
+                    ...(record.prev_credit_start_date !== undefined
+                      ? { creditStartDate: record.prev_credit_start_date }
+                      : nextPayable === 0
+                      ? { creditStartDate: "" }
+                      : {}),
                   });
                 }
               }
@@ -2482,8 +2625,15 @@ export async function undoLastAction() {
               0,
               buyer.current_balance_inr - record.amount_inr
             );
-            if (record.prev_oldest_unpaid_date) {
+            if (record.prev_oldest_unpaid_date !== undefined) {
               buyer.oldest_unpaid_date = record.prev_oldest_unpaid_date;
+            } else if (buyer.current_balance_inr === 0) {
+              buyer.oldest_unpaid_date = "";
+            }
+            if (record.prev_credit_start_date !== undefined) {
+              buyer.creditStartDate = record.prev_credit_start_date;
+            } else if (buyer.current_balance_inr === 0) {
+              buyer.creditStartDate = "";
             }
           }
           const item = db.baked_products.find((i) => i.item_id === record.item_id);
@@ -2503,6 +2653,11 @@ export async function undoLastAction() {
               0,
               supplier.pending_payable_inr - record.amount_inr
             );
+            if (record.prev_credit_start_date !== undefined) {
+              supplier.creditStartDate = record.prev_credit_start_date;
+            } else if (supplier.pending_payable_inr === 0) {
+              supplier.creditStartDate = "";
+            }
           }
           break;
         }
@@ -2517,6 +2672,9 @@ export async function undoLastAction() {
           const supplier = db.suppliers.find((s) => s.supplier_id === record.supplier_id);
           if (supplier && record.amount_inr) {
             supplier.pending_payable_inr += record.amount_inr;
+            if (record.prev_credit_start_date) {
+              supplier.creditStartDate = record.prev_credit_start_date;
+            }
           }
           break;
         }
@@ -2526,6 +2684,9 @@ export async function undoLastAction() {
             buyer.current_balance_inr += record.amount_inr;
             if (record.prev_oldest_unpaid_date) {
               buyer.oldest_unpaid_date = record.prev_oldest_unpaid_date;
+            }
+            if (record.prev_credit_start_date) {
+              buyer.creditStartDate = record.prev_credit_start_date;
             }
           }
           break;
@@ -2927,8 +3088,15 @@ export async function dispatchOvernightOrders() {
         for (const [, info] of pendingRetailerDeltas.entries()) {
           if (info.existing) {
             const b = info.existing;
+            const shouldResetStart =
+              b.current_balance_inr <= 0 || !b.creditStartDate;
             tx.update(fsDb.collection(COLLECTIONS.retailers).doc(b.buyer_id), {
               current_balance_inr: b.current_balance_inr + info.delta,
+              creditPeriodDays:
+                b.creditPeriodDays ??
+                b.credit_cycle_days ??
+                DEFAULT_CREDIT_PERIOD_DAYS,
+              creditStartDate: shouldResetStart ? nowIso : b.creditStartDate,
               oldest_unpaid_date:
                 b.current_balance_inr <= 0 ? nowIso : b.oldest_unpaid_date,
             });
@@ -2942,6 +3110,8 @@ export async function dispatchOvernightOrders() {
               credit_cycle_days: 15,
               current_balance_inr: info.delta,
               oldest_unpaid_date: nowIso,
+              creditPeriodDays: DEFAULT_CREDIT_PERIOD_DAYS,
+              creditStartDate: nowIso,
             };
             tx.set(fsDb.collection(COLLECTIONS.retailers).doc(buyerId), {
               ...newRetailer,
@@ -3026,12 +3196,19 @@ export async function dispatchOvernightOrders() {
           credit_cycle_days: 15,
           current_balance_inr: 0,
           oldest_unpaid_date: nowIso,
+          creditPeriodDays: DEFAULT_CREDIT_PERIOD_DAYS,
+          creditStartDate: nowIso,
         };
         db.retailers.push(retailer);
       }
-      if (retailer.current_balance_inr <= 0) {
+      if (retailer.current_balance_inr <= 0 || !retailer.creditStartDate) {
         retailer.oldest_unpaid_date = nowIso;
+        retailer.creditStartDate = nowIso;
       }
+      retailer.creditPeriodDays =
+        retailer.creditPeriodDays ??
+        retailer.credit_cycle_days ??
+        DEFAULT_CREDIT_PERIOD_DAYS;
       retailer.current_balance_inr += order.totalAmount;
 
       const itemDesc = order.items
@@ -3243,11 +3420,23 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
           }
 
           const matchedSupplier = findByName(suppliers, partyName);
+          let prevSupStartDate = "";
           if (matchedSupplier) {
+            prevSupStartDate = matchedSupplier.creditStartDate ?? "";
+            const shouldResetStart =
+              matchedSupplier.pending_payable_inr <= 0 ||
+              !matchedSupplier.creditStartDate;
+            const nextSupStart = shouldResetStart
+              ? nowIso
+              : matchedSupplier.creditStartDate;
+            const nextSupPeriod =
+              matchedSupplier.creditPeriodDays ?? DEFAULT_CREDIT_PERIOD_DAYS;
             updatedSupplier = {
               ...matchedSupplier,
               pending_payable_inr:
                 matchedSupplier.pending_payable_inr + finalTotalInr,
+              creditPeriodDays: nextSupPeriod,
+              creditStartDate: nextSupStart,
             };
             tx.update(
               fsDb
@@ -3255,6 +3444,8 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
                 .doc(matchedSupplier.supplier_id),
               {
                 pending_payable_inr: updatedSupplier.pending_payable_inr,
+                creditPeriodDays: nextSupPeriod,
+                creditStartDate: nextSupStart,
               }
             );
           } else {
@@ -3273,6 +3464,8 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
                   .join(" & ") || "Raw Materials",
               phone: "On Invoice",
               pending_payable_inr: finalTotalInr,
+              creditPeriodDays: DEFAULT_CREDIT_PERIOD_DAYS,
+              creditStartDate: nowIso,
             };
             tx.set(
               fsDb.collection(COLLECTIONS.suppliers).doc(supplierId),
@@ -3316,6 +3509,7 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
             txn_id: khataEntry.txn_id,
             supplier_id: updatedSupplier.supplier_id,
             supplier_created_new: supplierCreatedNew,
+            prev_credit_start_date: prevSupStartDate,
             amount_inr: finalTotalInr,
             scanned_raw_deltas: Array.from(deltaMap.values()).map((d) => ({
               item_id: d.item.item_id,
@@ -3402,7 +3596,14 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
 
       let supplier = findByName(db.suppliers, partyName);
       let supplierCreatedNew = false;
+      let prevSupStartDate = "";
       if (supplier) {
+        prevSupStartDate = supplier.creditStartDate ?? "";
+        if (supplier.pending_payable_inr <= 0 || !supplier.creditStartDate) {
+          supplier.creditStartDate = nowIso;
+        }
+        supplier.creditPeriodDays =
+          supplier.creditPeriodDays ?? DEFAULT_CREDIT_PERIOD_DAYS;
         supplier.pending_payable_inr += finalTotalInr;
       } else {
         supplierCreatedNew = true;
@@ -3419,6 +3620,8 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
               .join(" & ") || "Raw Materials",
           phone: "On Invoice",
           pending_payable_inr: finalTotalInr,
+          creditPeriodDays: DEFAULT_CREDIT_PERIOD_DAYS,
+          creditStartDate: nowIso,
         };
         db.suppliers.push(supplier);
       }
@@ -3442,6 +3645,7 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
         txn_id: khataEntry.txn_id,
         supplier_id: supplier.supplier_id,
         supplier_created_new: supplierCreatedNew,
+        prev_credit_start_date: prevSupStartDate,
         amount_inr: finalTotalInr,
         scanned_raw_deltas: scannedDeltas,
       });
@@ -3741,12 +3945,25 @@ export async function prepareWhatsAppNudge(input: PrepareWhatsAppNudgeInput) {
     )[0];
 
   const recentItemsSummary = latestSale?.description ?? "";
+  const countdown = computeCreditCountdown({
+    balanceInr: retailer.current_balance_inr,
+    creditPeriodDays: retailer.creditPeriodDays ?? retailer.credit_cycle_days,
+    creditStartDate: retailer.creditStartDate,
+    fallbackStartDate: retailer.oldest_unpaid_date,
+    partyType: "retailer",
+  });
+  const bakeryUpiId = db.bakeryUpiId?.trim() || DEFAULT_BAKERY_UPI_ID;
+
   const built = buildWhatsAppKhataNudge({
     retailerName: retailer.name,
     balanceInr: retailer.current_balance_inr,
     recentItemsSummary,
     language,
     phone: retailer.phone,
+    bakeryUpiId,
+    creditPeriodDays: countdown.creditPeriodDays,
+    daysElapsed: countdown.daysElapsed,
+    daysRemaining: countdown.daysRemaining,
   });
 
   return {
@@ -3755,9 +3972,14 @@ export async function prepareWhatsAppNudge(input: PrepareWhatsAppNudgeInput) {
     balanceInr: retailer.current_balance_inr,
     phone: retailer.phone ?? "",
     recentItemsSummary,
+    creditPeriodDays: countdown.creditPeriodDays,
+    daysElapsed: countdown.daysElapsed,
+    daysRemaining: countdown.daysRemaining,
+    bakeryUpiId,
     language: built.language,
     message: built.message,
     whatsappUrl: built.whatsappUrl,
+    upiPaymentLink: built.upiPaymentLink,
     normalizedPhoneDigits: built.normalizedPhoneDigits,
     state: db,
   };
@@ -3857,4 +4079,44 @@ export async function getGstAndAccountantSummary() {
     ...summary,
     state,
   };
+}
+
+// ============================================================================
+// Two-Sided 15-Day Credit Reminders & UPI Settings
+// ============================================================================
+
+export async function getCreditReminders() {
+  const state = await getBakeryState();
+  const reminders = computeAllCreditReminders(state);
+  return {
+    ...reminders,
+    state,
+  };
+}
+
+export async function updateBakeryUpiId(bakeryUpiId: string) {
+  return withLock(async () => {
+    const cleanUpiId = bakeryUpiId.trim();
+    const fsDb = getFirestoreClient();
+
+    if (fsDb) {
+      await fsDb
+        .collection(COLLECTIONS.meta)
+        .doc(SETTINGS_META_DOC_ID)
+        .set({ bakeryUpiId: cleanUpiId }, { merge: true });
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        bakeryUpiId: state.bakeryUpiId ?? cleanUpiId,
+        state,
+      };
+    }
+
+    const db = await ensureLocalDatabaseFile();
+    db.bakeryUpiId = cleanUpiId;
+    await writeLocalDatabase(db);
+    return {
+      bakeryUpiId: cleanUpiId,
+      state: db,
+    };
+  });
 }

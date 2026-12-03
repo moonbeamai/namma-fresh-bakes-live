@@ -65,6 +65,11 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       "READ-ONLY GST & Accountant summary returning taxable vs 0% exempt outward sales under HSN 1905, CGST 2.5% + SGST 2.5% tax split, closing inventory valuation, and opening the one-click Accountant CSV Export modal in the UI.",
   },
   {
+    name: "getCreditReminders",
+    description:
+      "READ-ONLY two-sided 15-day credit tracker returning: (1) retailers ready for a friendly collection nudge (Day 10+ / <=5 days left in 15-day cycle or overdue) with pending ₹ balance and days left, and (2) owner supplier payment reminders due within 5 days or 3 days (or overdue).",
+  },
+  {
     name: "check_stock_and_credit",
     description:
       "Validates a new retailer B2B credit order before committing: checks baked product quantity, >15-day overdue rules, and credit limit. Always call before commit_credit_sale.",
@@ -290,7 +295,7 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, and prepare one-tap WhatsApp Khata payment reminders at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, and prepareWhatsAppNudge.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
@@ -315,6 +320,7 @@ export function buildBakerySystemInstruction(
     `   - Specific item stock (e.g. "maida", "ಮೈದಾ", "buns", "ghee", "sugar") -> call checkItemStock(itemName).`,
     `   - Specific retailer or supplier balance -> call checkPartyBalance(partyName).`,
     `   - Total pending receivables, supplier payables, or due bills overview -> call getFinancialOverview() (or log_or_check_utility_bill(bill_name="", action="check") for bill details).`,
+    `   - Payment reminders / 15-day credit countdowns ("Who needs a payment reminder?", "Which supplier payments are due soon?", "ನಾವು ಯಾರಿಗೆ ಪೇಮೆಂಟ್ ಮಾಡಬೇಕು?") -> ALWAYS call getCreditReminders() immediately and list both retailers due for a friendly nudge (with ₹ balance & days left) and suppliers due within 5d/3d in the user's exact spoken language.`,
     `   - Daily profit, margin, cashflow, or owner pulse (e.g. "How much profit did we make today?", "Give me today's cashflow pulse", "ಇವತ್ತಿನ ಲಾಭ ಮತ್ತು ಕ್ಯಾಶ್‌ಫ್ಲೋ ಹೇಗಿದೆ?") -> ALWAYS call getDailyProfitAndCashflowPulse() immediately and deliver a crisp spoken financial summary in the user's exact spoken language.`,
     `   - GST tax summary or accountant CSV export (e.g. "Give me our GST tax summary", "Open accountant CSV export", "CA export ready maadi") -> call getGstAndAccountantSummary() immediately, speak the exact taxable sales, CGST/SGST split, and closing inventory value, and confirm the Export modal is open.`,
     `   - Morning briefing (e.g. "Give me my morning briefing", "ಬೆಳಗಿನ ಬ್ರೀಫಿಂಗ್ ಕೊಡಿ", "What overnight orders are pending?") -> call getMorningBriefing() immediately and summarize total baked items to prepare and total order value aloud.`,
