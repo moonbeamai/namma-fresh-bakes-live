@@ -570,6 +570,16 @@ export class LiveVoiceClient {
               ...(rawArgs.notes ? { notes: String(rawArgs.notes) } : {}),
             };
             break;
+          case "generateDeliveryChallan":
+            toolName = "generateDeliveryChallan";
+            toolArgs = {
+              partyName:
+                rawArgs.partyName ??
+                rawArgs.party_name ??
+                rawArgs.retailerName ??
+                "",
+            };
+            break;
           default:
             toolName = call.name || "";
             toolArgs = rawArgs;

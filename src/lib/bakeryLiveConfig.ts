@@ -336,6 +336,22 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ["itemName", "quantity", "disposition"],
     },
   },
+  {
+    name: "generateDeliveryChallan",
+    description:
+      "Pulls a retailer's latest dispatch/credit order items from Cloud Firestore, computes the GST 2.0 (HSN 1905) invoice & UPI payment link, and opens the Digital Delivery Challan / GST Invoice modal in the UI for printing or WhatsApp sharing.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        partyName: {
+          type: Type.STRING,
+          description:
+            "Retailer name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Sai Caterers', 'Sri Krishna Bakery').",
+        },
+      },
+      required: ["partyName"],
+    },
+  },
 ];
 
 export const BAKERY_LIVE_TOOLS: Tool[] = [
@@ -353,7 +369,7 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, record day-end wastage or clearance closeouts, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, recordDayEndCloseout, and prepareWhatsAppNudge.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, record day-end wastage or clearance closeouts, generate printable & WhatsApp delivery challans / GST invoices, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, recordDayEndCloseout, generateDeliveryChallan, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
@@ -396,5 +412,6 @@ export function buildBakerySystemInstruction(
     `5. Undo, Bill Payments & WhatsApp Khata Nudges:`,
     `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
     `   - When the owner asks to send, prepare, or draft a WhatsApp payment reminder or Khata nudge for a retailer (e.g. "Send a WhatsApp reminder to Ramesh Cafe in Kannada", "Ramesh Cafe-ge Kannada-dalli WhatsApp reminder ready maadi"), immediately call prepareWhatsAppNudge({ partyName, language }) (passing "kn", "hi", or "en"), which opens the preview modal in the UI, and briefly confirm the ₹ balance and ready-to-send status aloud in the user's spoken language.`,
+    `   - Delivery Challan / GST Invoice: When the owner asks to generate, print, or share a delivery challan or GST invoice for a buyer (e.g. "Generate delivery challan for Ramesh Cafe", "ರಮೇಶ್ ಕೆಫೆಗೆ ಡೆಲಿವರಿ ಚಲನ್ ರೆಡಿ ಮಾಡಿ", "Ramesh Cafe ka challan banao"), IMMEDIATELY call generateDeliveryChallan({ partyName }), which opens the Digital Delivery Challan modal directly on screen, and confirm the Challan #, Grand Total ₹, GST breakdown, and print/WhatsApp readiness aloud in the speaker's language.`,
   ].join("\n");
 }

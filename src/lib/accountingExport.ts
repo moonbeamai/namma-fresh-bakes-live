@@ -74,7 +74,7 @@ function formatIstDateTime(iso: string): string {
   return `${datePart} ${timePart}`;
 }
 
-function isPlainExemptBreadOrRoti(description: string): boolean {
+export function isPlainExemptBreadOrRoti(description: string): boolean {
   const text = description.toLowerCase();
   const hasExemptWord = /\b(plain\s*bread|white\s*bread|brown\s*bread|roti|chapati|phulka|khakhra|khakra)\b/i.test(
     text

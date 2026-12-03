@@ -22,8 +22,18 @@ import { DailyPulseModal } from "@/components/DailyPulseModal";
 import { ExportAccountantModal } from "@/components/ExportAccountantModal";
 import { LogBatchModal } from "@/components/LogBatchModal";
 import { DayEndCloseoutModal } from "@/components/DayEndCloseoutModal";
+import {
+  DeliveryChallanModal,
+  type DeliveryChallanModalTarget,
+} from "@/components/DeliveryChallanModal";
 import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
+import {
+  extractChallanItemsForParty,
+  parseKhataEntryToChallanItems,
+  parseOvernightOrderToChallanItems,
+} from "@/lib/deliveryChallan";
+import { getIstDateKey } from "@/lib/dailyPulse";
 import {
   GUIDED_DEMO_STEPS,
   type DemoSamplePrompt,
@@ -42,7 +52,9 @@ import type {
   ActionFeedItem,
   ApprovalRequest,
   BakeryDatabase,
+  DeliveryChallanData,
   InventorySubTab,
+  KhataEntry,
   MicMode,
   NudgeLanguage,
   OvernightOrder,
@@ -118,6 +130,8 @@ export function BakeryDashboard() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [logBatchOpen, setLogBatchOpen] = useState(false);
   const [dayEndCloseoutOpen, setDayEndCloseoutOpen] = useState(false);
+  const [challanTarget, setChallanTarget] =
+    useState<DeliveryChallanModalTarget | null>(null);
   const [syncedNowMs, setSyncedNowMs] = useState(0);
   const [morningBriefingOpen, setMorningBriefingOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
@@ -642,6 +656,32 @@ export function BakeryDashboard() {
           }`;
           setActiveTab("inventory");
           setInventorySubTab("baked");
+        } else if (toolName === "generateDeliveryChallan" && res.ok) {
+          const challan = result.challan as DeliveryChallanData | undefined;
+          if (challan) {
+            title = `Delivery Challan Ready · ${challan.partyName}`;
+            summary = `${challan.challanNumber} for ₹${challan.grandTotalInr.toLocaleString(
+              "en-IN"
+            )} (CGST ₹${challan.cgstTotalInr.toFixed(
+              2
+            )} + SGST ₹${challan.sgstTotalInr.toFixed(2)}) opened on screen.`;
+            setActiveTab("retailers");
+            setChallanTarget({
+              partyName: challan.partyName,
+              phone: challan.phone,
+              dateIst: challan.dateIst,
+              paymentStatus: challan.paymentStatus,
+              challanNumber: challan.challanNumber,
+              items: challan.items.map((i) => ({
+                itemName: i.itemName,
+                quantity: i.quantity,
+                unit: i.unit,
+                unitRateInr: i.unitRateInr,
+              })),
+              notes: challan.notes,
+              openedAt: Date.now(),
+            });
+          }
         } else if (toolName === "recordDayEndCloseout" && res.ok) {
           const entry = result.wastageEntry as WastageEntry | undefined;
           const newQty = Number(result.newQtyInStock ?? 0);
@@ -660,6 +700,32 @@ export function BakeryDashboard() {
           }
           setActiveTab("inventory");
           setInventorySubTab("baked");
+        } else if (toolName === "generateDeliveryChallan" && res.ok) {
+          const challan = result.challan as DeliveryChallanData | undefined;
+          if (challan) {
+            title = `Delivery Challan Ready · ${challan.partyName}`;
+            summary = `${challan.challanNumber} for ₹${challan.grandTotalInr.toLocaleString(
+              "en-IN"
+            )} (CGST ₹${challan.cgstTotalInr.toFixed(
+              2
+            )} + SGST ₹${challan.sgstTotalInr.toFixed(2)}) opened on screen.`;
+            setActiveTab("retailers");
+            setChallanTarget({
+              partyName: challan.partyName,
+              phone: challan.phone,
+              dateIst: challan.dateIst,
+              paymentStatus: challan.paymentStatus,
+              challanNumber: challan.challanNumber,
+              items: challan.items.map((i) => ({
+                itemName: i.itemName,
+                quantity: i.quantity,
+                unit: i.unit,
+                unitRateInr: i.unitRateInr,
+              })),
+              notes: challan.notes,
+              openedAt: Date.now(),
+            });
+          }
         }
 
         upsertFeedItem({
@@ -1695,6 +1761,7 @@ export function BakeryDashboard() {
     setExportModalOpen(false);
     setLogBatchOpen(false);
     setDayEndCloseoutOpen(false);
+    setChallanTarget(null);
   };
 
   const handleTryDemoStep = (step: GuidedDemoStep) => {
@@ -2090,6 +2157,58 @@ export function BakeryDashboard() {
     }
   };
 
+  const handleOpenChallanForRetailer = (retailer: Retailer) => {
+    if (!db) return;
+    const extracted = extractChallanItemsForParty(db, retailer.name);
+    setChallanTarget({
+      partyName: retailer.name,
+      phone: retailer.phone ?? "",
+      dateIst: extracted.dateIst,
+      paymentStatus: extracted.paymentStatus,
+      items: extracted.items,
+      openedAt: Date.now(),
+    });
+  };
+
+  const handleOpenChallanForKhataEntry = (entry: KhataEntry) => {
+    if (!db) return;
+    const matchedRetailer = db.retailers.find(
+      (r) => r.name.toLowerCase() === entry.party_name.toLowerCase()
+    );
+    const items = parseKhataEntryToChallanItems(entry, db.baked_products);
+    setChallanTarget({
+      partyName: matchedRetailer?.name ?? entry.party_name,
+      phone: matchedRetailer?.phone ?? "",
+      dateIst: getIstDateKey(entry.created_at),
+      paymentStatus:
+        entry.payment_mode === "Credit" &&
+        (!matchedRetailer || matchedRetailer.current_balance_inr > 0)
+          ? "15-Day Credit"
+          : "Paid",
+      items,
+      notes: entry.description,
+      openedAt: Date.now(),
+    });
+  };
+
+  const handleOpenChallanForOrder = (order: OvernightOrder) => {
+    const matchedRetailer = db?.retailers.find(
+      (r) => r.name.toLowerCase() === order.retailerName.toLowerCase()
+    );
+    setChallanTarget({
+      partyName: matchedRetailer?.name ?? order.retailerName,
+      phone: matchedRetailer?.phone ?? "",
+      dateIst: getIstDateKey(order.createdAt),
+      paymentStatus:
+        order.status === "pending_morning"
+          ? "Pending Collection"
+          : "15-Day Credit",
+      items: parseOvernightOrderToChallanItems(order),
+      notes: `Overnight ${order.source} order (${order.language})`,
+      openedAt: Date.now(),
+    });
+  };
+
   const pendingApprovalCount =
     db?.approval_queue.filter((r) => r.status === "pending").length ?? 0;
 
@@ -2134,6 +2253,7 @@ export function BakeryDashboard() {
           }
           onCaptureOvernightOrder={handleCaptureOvernightOrder}
           onDispatchOvernightOrders={handleDispatchOvernightOrders}
+          onOpenChallanForOrder={handleOpenChallanForOrder}
         />
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
@@ -2208,6 +2328,8 @@ export function BakeryDashboard() {
                 setSyncedNowMs(Date.now());
                 setDayEndCloseoutOpen(true);
               }}
+              onOpenChallanForRetailer={handleOpenChallanForRetailer}
+              onOpenChallanForKhataEntry={handleOpenChallanForKhataEntry}
               isBusy={isBusy}
             />
           </div>
@@ -2276,6 +2398,15 @@ export function BakeryDashboard() {
           isBusy={isBusy}
           onClose={() => setDayEndCloseoutOpen(false)}
           onConfirmCloseout={handleRecordDayEndCloseout}
+        />
+      )}
+
+      {challanTarget && (
+        <DeliveryChallanModal
+          key={`${challanTarget.partyName}_${challanTarget.openedAt}`}
+          target={challanTarget}
+          db={db}
+          onClose={() => setChallanTarget(null)}
         />
       )}
 

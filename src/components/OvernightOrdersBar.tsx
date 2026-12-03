@@ -12,9 +12,14 @@ import {
   ShieldCheck,
   Mic,
   ClipboardList,
+  FileText,
 } from "lucide-react";
 import { computeAllCreditReminders } from "@/lib/creditReminders";
-import type { BakeryDatabase, UserRole } from "@/types/bakery";
+import type {
+  BakeryDatabase,
+  OvernightOrder,
+  UserRole,
+} from "@/types/bakery";
 
 interface OvernightOrdersBarProps {
   db: BakeryDatabase | null;
@@ -29,6 +34,7 @@ interface OvernightOrdersBarProps {
     language: string;
   }) => Promise<boolean>;
   onDispatchOvernightOrders: () => Promise<boolean>;
+  onOpenChallanForOrder?: (order: OvernightOrder) => void;
 }
 
 interface OrderDraftRow {
@@ -53,6 +59,7 @@ export function OvernightOrdersBar({
   highlightBar = false,
   onCaptureOvernightOrder,
   onDispatchOvernightOrders,
+  onOpenChallanForOrder,
 }: OvernightOrdersBarProps) {
   const [deskOpen, setDeskOpen] = useState(false);
   const [internalBriefingOpen, setInternalBriefingOpen] = useState(false);
@@ -684,9 +691,21 @@ export function OvernightOrdersBar({
                             </div>
                           </div>
 
-                          <span className="font-mono text-xs font-bold text-[#202124]">
-                            ₹{order.totalAmount.toLocaleString("en-IN")}
-                          </span>
+                          <div className="flex flex-col items-end gap-1.5 shrink-0">
+                            <span className="font-mono text-xs font-bold text-[#202124]">
+                              ₹{order.totalAmount.toLocaleString("en-IN")}
+                            </span>
+                            {onOpenChallanForOrder && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenChallanForOrder(order)}
+                                className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2 py-0.5 text-[10px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors cursor-pointer"
+                              >
+                                <FileText className="h-2.5 w-2.5" />
+                                Challan / Invoice
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>

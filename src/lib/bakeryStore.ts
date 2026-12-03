@@ -40,8 +40,16 @@ import {
   type BatchIngredientsResult,
   type BatchUnitCostEstimate,
 } from "@/lib/bakeryRecipes";
+import {
+  buildDeliveryChallanData,
+  extractChallanItemsForParty,
+  type DeliveryChallanData,
+  type DeliveryChallanLineComputed,
+  type DeliveryChallanLineInput,
+} from "@/lib/deliveryChallan";
 
 export {
+  buildDeliveryChallanData,
   buildWhatsAppKhataNudge,
   calculateBatchIngredients,
   computeAllCreditReminders,
@@ -61,6 +69,9 @@ export {
   type CreditCountdownStatus,
   type DailyProfitAndCashflowPulse,
   type DailyWorkingCapitalSnapshot,
+  type DeliveryChallanData,
+  type DeliveryChallanLineComputed,
+  type DeliveryChallanLineInput,
   type GstAndAccountantSummary,
   type NudgeLanguage,
   type RetailerCreditReminderItem,
@@ -5384,4 +5395,43 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
       state: db,
     };
   });
+}
+
+// ============================================================================
+// One-Tap Printable & WhatsApp Digital Delivery Challan / GST Invoice
+// ============================================================================
+
+export interface GenerateDeliveryChallanInput {
+  partyName: string;
+  challanNumber?: string;
+}
+
+export async function generateDeliveryChallan(
+  input: GenerateDeliveryChallanInput
+) {
+  const state = await getBakeryState();
+  const query = input.partyName?.trim() ?? "";
+  if (!query) {
+    throw new Error("Party or retailer name is required to generate a challan.");
+  }
+
+  const retailer = findByName(state.retailers, query);
+  const resolvedName = retailer?.name ?? query;
+  const extracted = extractChallanItemsForParty(state, resolvedName);
+  const challan = buildDeliveryChallanData({
+    partyName: resolvedName,
+    phone: retailer?.phone ?? "",
+    items: extracted.items,
+    dateIst: extracted.dateIst,
+    challanNumber: input.challanNumber,
+    bakeryUpiId: state.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID,
+    paymentStatus: extracted.paymentStatus,
+  });
+
+  return {
+    partyName: resolvedName,
+    phone: retailer?.phone ?? "",
+    challan,
+    state,
+  };
 }

@@ -5,6 +5,7 @@ import {
   commitCreditSale,
   commitScannedBill,
   dispatchOvernightOrders,
+  generateDeliveryChallan,
   getBakeryState,
   getCreditReminders,
   getDailyProfitAndCashflowPulse,
@@ -133,6 +134,19 @@ export async function POST(request: Request) {
             ? rawLang
             : undefined;
         const outcome = await prepareWhatsAppNudge({ partyName, language });
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "generateDeliveryChallan": {
+        const partyName =
+          str(args, "partyName") || str(args, "party_name") || str(args, "retailerName");
+        const challanNumber = str(args, "challanNumber");
+        const outcome = await generateDeliveryChallan({
+          partyName,
+          challanNumber: challanNumber || undefined,
+        });
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });

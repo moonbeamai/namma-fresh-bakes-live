@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Flame,
+  FileText,
   ArrowDownLeft,
   ArrowUpRight,
   Tag,
@@ -71,6 +72,8 @@ interface RegistersColumnProps {
   onOpenExport: () => void;
   onOpenLogBatch: () => void;
   onOpenDayEndCloseout: () => void;
+  onOpenChallanForRetailer: (retailer: Retailer) => void;
+  onOpenChallanForKhataEntry: (entry: KhataEntry) => void;
   isBusy: boolean;
 }
 
@@ -96,6 +99,8 @@ export function RegistersColumn({
   onOpenExport,
   onOpenLogBatch,
   onOpenDayEndCloseout,
+  onOpenChallanForRetailer,
+  onOpenChallanForKhataEntry,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -903,8 +908,16 @@ export function RegistersColumn({
                       />
                     </div>
 
-                    {buyer.current_balance_inr > 0 && (
-                      <div className="mt-2.5 flex items-center justify-end">
+                    <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenChallanForRetailer(buyer)}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-1 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors cursor-pointer"
+                      >
+                        <FileText className="h-3 w-3" />
+                        Challan / Invoice
+                      </button>
+                      {buyer.current_balance_inr > 0 && (
                         <button
                           type="button"
                           onClick={() => onOpenWhatsAppNudge(buyer)}
@@ -913,8 +926,8 @@ export function RegistersColumn({
                           <MessageCircle className="h-3 w-3" />
                           WhatsApp Nudge
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -1125,6 +1138,16 @@ export function RegistersColumn({
                                 { day: "2-digit", month: "short" }
                               )}
                             </span>
+                            {isCreditSale && !isUndone && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenChallanForKhataEntry(entry)}
+                                className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2 py-0.5 text-[10px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors cursor-pointer"
+                              >
+                                <FileText className="h-2.5 w-2.5" />
+                                Challan / Invoice
+                              </button>
+                            )}
                             {matchedReceivable && (
                               <button
                                 type="button"

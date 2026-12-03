@@ -43,3 +43,32 @@
 .animate-mic-ripple-delayed {
   animation: mic-ripple 2s cubic-bezier(0.22, 1, 0.36, 1) 0.7s infinite;
 }
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  .print-challan-root,
+  .print-challan-root * {
+    visibility: visible !important;
+  }
+
+  .print-challan-root {
+    position: fixed !important;
+    inset: 0 !important;
+    margin: 0 !important;
+    padding: 20px !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}
