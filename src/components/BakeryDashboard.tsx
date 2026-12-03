@@ -20,6 +20,7 @@ import {
 } from "@/components/WhatsAppNudgeModal";
 import { DailyPulseModal } from "@/components/DailyPulseModal";
 import { ExportAccountantModal } from "@/components/ExportAccountantModal";
+import { LogBatchModal } from "@/components/LogBatchModal";
 import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
@@ -112,6 +113,7 @@ export function BakeryDashboard() {
     useState<WhatsAppNudgeModalTarget | null>(null);
   const [dailyPulseOpen, setDailyPulseOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [logBatchOpen, setLogBatchOpen] = useState(false);
   const [morningBriefingOpen, setMorningBriefingOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
@@ -610,6 +612,28 @@ export function BakeryDashboard() {
               : "None"
           }.`;
           setActiveTab(supAlerts.length > 0 ? "suppliers" : "retailers");
+        } else if (toolName === "logProductionBatch" && res.ok) {
+          const item = String(result.itemName ?? "");
+          const qty = Number(result.quantityProduced ?? 0);
+          const unit = String(result.unit ?? "pcs");
+          const newQty = Number(result.newBakedQtyInStock ?? 0);
+          const deducted = Array.isArray(result.deductedIngredients)
+            ? (result.deductedIngredients as Array<Record<string, unknown>>)
+            : [];
+          const deductedText = deducted
+            .map(
+              (d) =>
+                `${String(d.deductedStockQty ?? "")} ${String(
+                  d.stockUnit ?? ""
+                )} ${String(d.matchedRawItemName ?? d.ingredientName ?? "")}`
+            )
+            .join(", ");
+          title = `Production Batch Logged · +${qty} ${unit} ${item}`;
+          summary = `New stock: ${newQty} ${unit}.${
+            deductedText ? ` Auto-deducted: ${deductedText}.` : ""
+          }`;
+          setActiveTab("inventory");
+          setInventorySubTab("baked");
         }
 
         upsertFeedItem({
@@ -1877,6 +1901,93 @@ export function BakeryDashboard() {
     }
   };
 
+  const handleLogProductionBatch = async (input: {
+    itemName: string;
+    quantityProduced: number;
+    notes?: string;
+  }): Promise<boolean> => {
+    if (isBusy) return false;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "logProductionBatch",
+      title: `Logging Batch · +${input.quantityProduced} ${input.itemName}`,
+      summary: "Adding finished stock and deducting recipe BOM raw materials...",
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        itemName: string;
+        quantityProduced: number;
+        unit: string;
+        newBakedQtyInStock: number;
+        deductedIngredients: Array<{
+          matchedRawItemName: string | null;
+          ingredientName: string;
+          deductedStockQty: number;
+          stockUnit: string | null;
+        }>;
+        totalEstimatedCostInr: number;
+        warnings: string[];
+      }>("logProductionBatch", { ...input });
+
+      if (res.ok && res.result) {
+        const {
+          itemName,
+          quantityProduced,
+          unit,
+          newBakedQtyInStock,
+          deductedIngredients,
+          totalEstimatedCostInr,
+        } = res.result;
+        const deductedSummary = deductedIngredients
+          .map(
+            (d) =>
+              `${d.deductedStockQty} ${d.stockUnit ?? ""} ${
+                d.matchedRawItemName ?? d.ingredientName
+              }`
+          )
+          .join(", ");
+
+        setActiveTab("inventory");
+        setInventorySubTab("baked");
+        upsertFeedItem({
+          id: feedId,
+          tool: "logProductionBatch",
+          title: `Production Batch Logged · +${quantityProduced} ${unit} ${itemName}`,
+          summary: `Total ${itemName} stock: ${newBakedQtyInStock} ${unit}.${
+            deductedSummary ? ` Deducted: ${deductedSummary}.` : ""
+          }`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            estCost: `₹${Math.round(totalEstimatedCostInr).toLocaleString("en-IN")}`,
+          },
+        });
+        return true;
+      }
+
+      upsertFeedItem({
+        id: feedId,
+        tool: "logProductionBatch",
+        title: "Production Batch Failed",
+        summary: res.error ?? "Unable to log production batch.",
+        status: "blocked",
+        latency_ms: res.latency_ms,
+        timestamp: formatTimeNow(),
+      });
+      return false;
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const pendingApprovalCount =
     db?.approval_queue.filter((r) => r.status === "pending").length ?? 0;
 
@@ -1989,6 +2100,7 @@ export function BakeryDashboard() {
               onOpenWhatsAppNudge={handleOpenWhatsAppNudge}
               onOpenDailyPulse={() => setDailyPulseOpen(true)}
               onOpenExport={() => setExportModalOpen(true)}
+              onOpenLogBatch={() => setLogBatchOpen(true)}
               isBusy={isBusy}
             />
           </div>
@@ -2038,6 +2150,15 @@ export function BakeryDashboard() {
         <ExportAccountantModal
           db={db}
           onClose={() => setExportModalOpen(false)}
+        />
+      )}
+
+      {logBatchOpen && (
+        <LogBatchModal
+          db={db}
+          isBusy={isBusy}
+          onClose={() => setLogBatchOpen(false)}
+          onConfirmBatch={handleLogProductionBatch}
         />
       )}
 

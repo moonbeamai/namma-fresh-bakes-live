@@ -279,6 +279,32 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ["partyName"],
     },
   },
+  {
+    name: "logProductionBatch",
+    description:
+      "Logs a freshly baked production batch (e.g. 100 Buns, 50 Paneer Puff, 50 Dilpasand, Rusk, or Milk Bread), adds finished goods to Baked Products stock, and automatically deducts required raw materials (Maida, Sugar, Ghee, Oil, etc.) from Raw Materials inventory using standard bakery BOM recipes.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        itemName: {
+          type: Type.STRING,
+          description:
+            "Name of the baked product produced (e.g. 'Buns', 'Paneer Puff', 'Dilpasand', 'Rusk', 'Milk Bread').",
+        },
+        quantityProduced: {
+          type: Type.NUMBER,
+          description:
+            "Number of pieces/units freshly baked in this batch (e.g. 100, 50).",
+        },
+        notes: {
+          type: Type.STRING,
+          description:
+            "Optional short batch label (e.g. 'Morning batch'). Omit if none.",
+        },
+      },
+      required: ["itemName", "quantityProduced"],
+    },
+  },
 ];
 
 export const BAKERY_LIVE_TOOLS: Tool[] = [
@@ -296,7 +322,7 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, and prepareWhatsAppNudge.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
@@ -332,8 +358,9 @@ export function buildBakerySystemInstruction(
     `     * If status is "OK": perform a short spoken read-back with the exact ₹ total and new balance, and ask for confirmation BEFORE calling commit_credit_sale.`,
     `3. Morning Dispatch of Overnight Orders:`,
     `   - When staff/owner asks to dispatch pending morning overnight orders, ask for brief confirmation ("Confirm dispatching pending overnight orders to Khata?") unless already explicitly confirmed, then call dispatchOvernightOrders().`,
-    `4. Stock-In, Baked Batches, Payments & Counter Sales:`,
-    `   - Read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless the user already confirmed the exact details.`,
+    `4. Production Bake Batches (Recipe BOM Auto-Deduction) & Stock-In / Payments / Counter Sales:`,
+    `   - When the baker says they baked or produced a fresh batch (e.g. "Baked 100 buns this morning", "ಇವತ್ತು ಬೆಳಿಗ್ಗೆ 100 ಬನ್ ಬೇಕ್ ಮಾಡಿದ್ದೇವೆ", "50 paneer puff ready ho gaya"): IMMEDIATELY call logProductionBatch({ itemName, quantityProduced }) so finished stock increases and recipe raw materials (Maida, Sugar, Ghee/Oil) are auto-deducted atomically, then speak back the updated finished stock count and deducted ingredient summary in the speaker's language.`,
+    `   - For raw material deliveries (supplier_stock_in), payments (b2b_payment, supplier_payment), or counter collections/sales, read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless already confirmed.`,
     `5. Undo, Bill Payments & WhatsApp Khata Nudges:`,
     `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
     `   - When the owner asks to send, prepare, or draft a WhatsApp payment reminder or Khata nudge for a retailer (e.g. "Send a WhatsApp reminder to Ramesh Cafe in Kannada", "Ramesh Cafe-ge Kannada-dalli WhatsApp reminder ready maadi"), immediately call prepareWhatsAppNudge({ partyName, language }) (passing "kn", "hi", or "en"), which opens the preview modal in the UI, and briefly confirm the ₹ balance and ready-to-send status aloud in the user's spoken language.`,

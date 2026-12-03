@@ -30,16 +30,30 @@ import {
   type RetailerCreditReminderItem,
   type SupplierCreditReminderItem,
 } from "@/lib/creditReminders";
+import {
+  calculateBatchIngredients,
+  estimateBatchUnitCost,
+  findBakeryRecipe,
+  roundQty3,
+  type BatchIngredientCalculationLine,
+  type BatchIngredientsResult,
+  type BatchUnitCostEstimate,
+} from "@/lib/bakeryRecipes";
 
 export {
   buildWhatsAppKhataNudge,
+  calculateBatchIngredients,
   computeAllCreditReminders,
   computeCreditCountdown,
   computeDailyProfitAndCashflowPulse,
   computeGstAndAccountantSummary,
   DEFAULT_BAKERY_UPI_ID,
   DEFAULT_CREDIT_PERIOD_DAYS,
+  estimateBatchUnitCost,
   type AllCreditRemindersSummary,
+  type BatchIngredientCalculationLine,
+  type BatchIngredientsResult,
+  type BatchUnitCostEstimate,
   type BuildWhatsAppKhataNudgeInput,
   type CreditBadgeTone,
   type CreditCountdownMetrics,
@@ -207,6 +221,8 @@ export type StockMovementChannel =
   | "Overnight Order Dispatch"
   | "Supplier Restock"
   | "Scanned Bill Restock"
+  | "Production Batch"
+  | "Production Batch Consumption"
   | "Manual Adjustment";
 
 export interface StockMovement {
@@ -223,12 +239,18 @@ export interface StockMovement {
   amountInr: number;
 }
 
+export interface ProductionRawDelta {
+  item_id: string;
+  qty_deducted: number;
+}
+
 export interface UndoRecord {
   undo_id: string;
   kind:
     | "retailer_credit_sale"
     | "supplier_stock_in"
     | "baked_batch_in"
+    | "production_batch"
     | "supplier_payment"
     | "b2b_payment"
     | "counter_collection"
@@ -250,6 +272,8 @@ export interface UndoRecord {
   prev_bill_status?: UtilityBillStatus;
   prev_bill_amount_inr?: number;
   scanned_raw_deltas?: ScannedRawDelta[];
+  production_raw_deltas?: ProductionRawDelta[];
+  baked_item_created_new?: boolean;
   supplier_created_new?: boolean;
   bill_created_new?: boolean;
   movement_ids?: string[];
@@ -2634,6 +2658,7 @@ export async function undoLastAction() {
           const bakedRef =
             (record.kind === "retailer_credit_sale" ||
               record.kind === "baked_batch_in" ||
+              record.kind === "production_batch" ||
               record.kind === "counter_sale") &&
             record.item_id
               ? fsDb.collection(COLLECTIONS.baked_products).doc(record.item_id)
@@ -2652,6 +2677,10 @@ export async function undoLastAction() {
           const scannedRawRefs = scannedRawDeltas.map((d) =>
             fsDb.collection(COLLECTIONS.raw_materials).doc(d.item_id)
           );
+          const productionRawDeltas = record.production_raw_deltas ?? [];
+          const productionRawRefs = productionRawDeltas.map((d) =>
+            fsDb.collection(COLLECTIONS.raw_materials).doc(d.item_id)
+          );
 
           // All Firestore transaction reads must precede writes
           const [
@@ -2661,7 +2690,7 @@ export async function undoLastAction() {
             rawSnap,
             supSnap,
             billSnap,
-            ...scannedRawSnaps
+            ...extraRawSnaps
           ] = await Promise.all([
             khataRef ? tx.get(khataRef) : Promise.resolve(null),
             buyerRef ? tx.get(buyerRef) : Promise.resolve(null),
@@ -2670,7 +2699,10 @@ export async function undoLastAction() {
             supRef ? tx.get(supRef) : Promise.resolve(null),
             billRef ? tx.get(billRef) : Promise.resolve(null),
             ...scannedRawRefs.map((ref) => tx.get(ref)),
+            ...productionRawRefs.map((ref) => tx.get(ref)),
           ]);
+          const scannedRawSnaps = extraRawSnaps.slice(0, scannedRawRefs.length);
+          const productionRawSnaps = extraRawSnaps.slice(scannedRawRefs.length);
 
           if (khataRef && khataSnap?.exists) {
             const kData = khataSnap.data() as KhataEntry;
@@ -2825,6 +2857,30 @@ export async function undoLastAction() {
                     ...(record.prev_bill_amount_inr !== undefined
                       ? { amount_inr: record.prev_bill_amount_inr }
                       : {}),
+                  });
+                }
+              }
+              break;
+            }
+            case "production_batch": {
+              if (bakedRef && bakedSnap?.exists && record.qty) {
+                const b = bakedSnap.data() as BakedProductItem;
+                if (record.baked_item_created_new && b.qty_in_stock <= record.qty) {
+                  tx.delete(bakedRef);
+                } else {
+                  tx.update(bakedRef, {
+                    qty_in_stock: Math.max(0, roundQty3(b.qty_in_stock - record.qty)),
+                  });
+                }
+              }
+              for (let idx = 0; idx < productionRawDeltas.length; idx += 1) {
+                const delta = productionRawDeltas[idx];
+                const snap = productionRawSnaps[idx];
+                const ref = productionRawRefs[idx];
+                if (snap?.exists && delta.qty_deducted > 0) {
+                  const r = snap.data() as RawMaterialItem;
+                  tx.update(ref, {
+                    qty_in_stock: roundQty3(r.qty_in_stock + delta.qty_deducted),
                   });
                 }
               }
@@ -3085,6 +3141,38 @@ export async function undoLastAction() {
                     record.prev_bill_amount_inr;
                 }
               }
+            }
+          }
+          break;
+        }
+        case "production_batch": {
+          if (record.item_id && record.qty) {
+            const bakedIdx = db.baked_products.findIndex(
+              (b) => b.item_id === record.item_id
+            );
+            if (bakedIdx !== -1) {
+              const baked = db.baked_products[bakedIdx];
+              if (
+                record.baked_item_created_new &&
+                baked.qty_in_stock <= record.qty
+              ) {
+                db.baked_products.splice(bakedIdx, 1);
+              } else {
+                baked.qty_in_stock = Math.max(
+                  0,
+                  roundQty3(baked.qty_in_stock - record.qty)
+                );
+              }
+            }
+          }
+          for (const delta of record.production_raw_deltas ?? []) {
+            const rawItem = db.raw_materials.find(
+              (r) => r.item_id === delta.item_id
+            );
+            if (rawItem && delta.qty_deducted > 0) {
+              rawItem.qty_in_stock = roundQty3(
+                rawItem.qty_in_stock + delta.qty_deducted
+              );
             }
           }
           break;
@@ -4539,6 +4627,316 @@ export async function updateBakeryUpiId(bakeryUpiId: string) {
     await writeLocalDatabase(db);
     return {
       bakeryUpiId: cleanUpiId,
+      state: db,
+    };
+  });
+}
+
+// ============================================================================
+// Recipe / BOM Auto-Deduction on Production Batches
+// ============================================================================
+
+export interface LogProductionBatchInput {
+  itemName: string;
+  quantityProduced: number;
+  notes?: string;
+}
+
+export async function logProductionBatch(input: LogProductionBatchInput) {
+  return withLock(async () => {
+    const rawItemName = input.itemName?.trim();
+    if (!rawItemName) {
+      throw new Error("Baked product name is required.");
+    }
+    const qty = Number(input.quantityProduced);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error("Quantity produced must be greater than zero.");
+    }
+
+    const cleanNotes = input.notes?.trim() ?? "";
+    const nowIso = new Date().toISOString();
+    const fsDb = getFirestoreClient();
+
+    if (fsDb) {
+      let targetBaked!: BakedProductItem;
+      let bakedCreatedNew = false;
+      let bomResult!: BatchIngredientsResult;
+
+      await fsDb.runTransaction(async (tx) => {
+        const [rawSnap, bakedSnap, undoSnap] = await Promise.all([
+          tx.get(fsDb.collection(COLLECTIONS.raw_materials)),
+          tx.get(fsDb.collection(COLLECTIONS.baked_products)),
+          tx.get(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID)),
+        ]);
+
+        const rawList = rawSnap.docs.map((d) => d.data() as RawMaterialItem);
+        const bakedList = bakedSnap.docs.map((d) => d.data() as BakedProductItem);
+        const existingUndo =
+          (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ??
+          [];
+
+        const matchedBaked = findByName(bakedList, rawItemName);
+        const recipe = findBakeryRecipe(matchedBaked?.name ?? rawItemName);
+        const resolvedName =
+          matchedBaked?.name ?? recipe?.productName ?? rawItemName;
+
+        bomResult = calculateBatchIngredients(resolvedName, qty, rawList);
+
+        if (matchedBaked) {
+          targetBaked = {
+            ...matchedBaked,
+            qty_in_stock: roundQty3(matchedBaked.qty_in_stock + qty),
+          };
+          tx.update(
+            fsDb
+              .collection(COLLECTIONS.baked_products)
+              .doc(matchedBaked.item_id),
+            { qty_in_stock: targetBaked.qty_in_stock }
+          );
+        } else {
+          bakedCreatedNew = true;
+          const slug = normalizeText(resolvedName)
+            .replace(/\s+/g, "_")
+            .slice(0, 24);
+          const itemId = `baked_${slug || "item"}_${Date.now().toString(36)}`;
+          targetBaked = {
+            item_id: itemId,
+            name: resolvedName,
+            unit: recipe?.unit ?? "pcs",
+            qty_in_stock: roundQty3(qty),
+            selling_price_inr: recipe?.defaultSellingPriceInr ?? 20,
+            batch_trigger_threshold: 20,
+          };
+          tx.set(
+            fsDb.collection(COLLECTIONS.baked_products).doc(itemId),
+            { ...targetBaked }
+          );
+        }
+
+        const movementIds: string[] = [];
+        const rawDeltas: ProductionRawDelta[] = [];
+
+        const batchMovement = createStockMovementRecord({
+          id: `mov_${Date.now()}_batch_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowIso,
+          category: "baked_product",
+          direction: "IN",
+          channel: "Production Batch",
+          partyName: cleanNotes
+            ? `Bakery Kitchen (${cleanNotes})`
+            : "Bakery Kitchen",
+          itemName: targetBaked.name,
+          quantity: qty,
+          unit: targetBaked.unit,
+          amountInr: Math.round(targetBaked.selling_price_inr * qty),
+        });
+        movementIds.push(batchMovement.id);
+        tx.set(
+          fsDb.collection(COLLECTIONS.stock_movements).doc(batchMovement.id),
+          { ...batchMovement }
+        );
+
+        for (let idx = 0; idx < bomResult.deductedLines.length; idx += 1) {
+          const line = bomResult.deductedLines[idx];
+          if (!line.matchedRawItemId || line.deductedStockQty <= 0) continue;
+          const rawItem = rawList.find(
+            (r) => r.item_id === line.matchedRawItemId
+          );
+          if (!rawItem) continue;
+
+          const actualDeducted = Math.min(
+            Math.max(0, roundQty3(rawItem.qty_in_stock)),
+            line.deductedStockQty
+          );
+          if (actualDeducted <= 0) continue;
+
+          const nextRawQty = Math.max(
+            0,
+            roundQty3(rawItem.qty_in_stock - actualDeducted)
+          );
+          tx.update(
+            fsDb.collection(COLLECTIONS.raw_materials).doc(rawItem.item_id),
+            { qty_in_stock: nextRawQty }
+          );
+          rawDeltas.push({
+            item_id: rawItem.item_id,
+            qty_deducted: actualDeducted,
+          });
+
+          const rawMov = createStockMovementRecord({
+            id: `mov_${Date.now()}_raw_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: nowIso,
+            category: "raw_material",
+            direction: "OUT",
+            channel: "Production Batch Consumption",
+            partyName: cleanNotes
+              ? `Batch: ${targetBaked.name} (${cleanNotes})`
+              : `Batch: ${targetBaked.name} x${qty}`,
+            itemName: rawItem.name,
+            quantity: actualDeducted,
+            unit: rawItem.unit,
+            amountInr: Math.round(line.estimatedCostInr),
+          });
+          movementIds.push(rawMov.id);
+          tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(rawMov.id), {
+            ...rawMov,
+          });
+        }
+
+        const undoRecord: UndoRecord = {
+          undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "production_batch",
+          summary: `Reversed batch +${qty} ${targetBaked.unit} ${targetBaked.name} & restored ${rawDeltas.length} raw material(s)`,
+          item_id: targetBaked.item_id,
+          qty,
+          amount_inr: Math.round(bomResult.totalEstimatedCostInr),
+          baked_item_created_new: bakedCreatedNew,
+          production_raw_deltas: rawDeltas,
+          movement_ids: movementIds,
+        };
+        tx.set(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID), {
+          records: [...existingUndo, undoRecord],
+        });
+      });
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        itemName: targetBaked.name,
+        quantityProduced: qty,
+        unit: targetBaked.unit,
+        newBakedQtyInStock: targetBaked.qty_in_stock,
+        bakedItemCreatedNew: bakedCreatedNew,
+        deductedIngredients: bomResult.deductedLines,
+        allIngredients: bomResult.ingredients,
+        warnings: bomResult.warnings,
+        totalEstimatedCostInr: bomResult.totalEstimatedCostInr,
+        estimatedUnitCostInr: bomResult.estimatedUnitCostInr,
+        recipeFound: bomResult.recipeFound,
+        notes: cleanNotes,
+        state,
+      };
+    }
+
+    // Local JSON fallback
+    const db = await ensureLocalDatabaseFile();
+    db.undo_stack = db.undo_stack ?? [];
+    db.stock_movements = db.stock_movements ?? [];
+
+    let targetBaked = findByName(db.baked_products, rawItemName);
+    const recipe = findBakeryRecipe(targetBaked?.name ?? rawItemName);
+    const resolvedName = targetBaked?.name ?? recipe?.productName ?? rawItemName;
+    const bomResult = calculateBatchIngredients(
+      resolvedName,
+      qty,
+      db.raw_materials
+    );
+
+    let bakedCreatedNew = false;
+    if (targetBaked) {
+      targetBaked.qty_in_stock = roundQty3(targetBaked.qty_in_stock + qty);
+    } else {
+      bakedCreatedNew = true;
+      const slug = normalizeText(resolvedName)
+        .replace(/\s+/g, "_")
+        .slice(0, 24);
+      targetBaked = {
+        item_id: `baked_${slug || "item"}_${Date.now().toString(36)}`,
+        name: resolvedName,
+        unit: recipe?.unit ?? "pcs",
+        qty_in_stock: roundQty3(qty),
+        selling_price_inr: recipe?.defaultSellingPriceInr ?? 20,
+        batch_trigger_threshold: 20,
+      };
+      db.baked_products.push(targetBaked);
+    }
+
+    const movementIds: string[] = [];
+    const rawDeltas: ProductionRawDelta[] = [];
+
+    const batchMovement = createStockMovementRecord({
+      id: `mov_${Date.now()}_batch_${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: nowIso,
+      category: "baked_product",
+      direction: "IN",
+      channel: "Production Batch",
+      partyName: cleanNotes
+        ? `Bakery Kitchen (${cleanNotes})`
+        : "Bakery Kitchen",
+      itemName: targetBaked.name,
+      quantity: qty,
+      unit: targetBaked.unit,
+      amountInr: Math.round(targetBaked.selling_price_inr * qty),
+    });
+    movementIds.push(batchMovement.id);
+    db.stock_movements.unshift(batchMovement);
+
+    for (let idx = 0; idx < bomResult.deductedLines.length; idx += 1) {
+      const line = bomResult.deductedLines[idx];
+      if (!line.matchedRawItemId || line.deductedStockQty <= 0) continue;
+      const rawItem = db.raw_materials.find(
+        (r) => r.item_id === line.matchedRawItemId
+      );
+      if (!rawItem) continue;
+
+      const actualDeducted = Math.min(
+        Math.max(0, roundQty3(rawItem.qty_in_stock)),
+        line.deductedStockQty
+      );
+      if (actualDeducted <= 0) continue;
+
+      rawItem.qty_in_stock = Math.max(
+        0,
+        roundQty3(rawItem.qty_in_stock - actualDeducted)
+      );
+      rawDeltas.push({
+        item_id: rawItem.item_id,
+        qty_deducted: actualDeducted,
+      });
+
+      const rawMov = createStockMovementRecord({
+        id: `mov_${Date.now()}_raw_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        timestamp: nowIso,
+        category: "raw_material",
+        direction: "OUT",
+        channel: "Production Batch Consumption",
+        partyName: cleanNotes
+          ? `Batch: ${targetBaked.name} (${cleanNotes})`
+          : `Batch: ${targetBaked.name} x${qty}`,
+        itemName: rawItem.name,
+        quantity: actualDeducted,
+        unit: rawItem.unit,
+        amountInr: Math.round(line.estimatedCostInr),
+      });
+      movementIds.push(rawMov.id);
+      db.stock_movements.unshift(rawMov);
+    }
+
+    db.undo_stack.push({
+      undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "production_batch",
+      summary: `Reversed batch +${qty} ${targetBaked.unit} ${targetBaked.name} & restored ${rawDeltas.length} raw material(s)`,
+      item_id: targetBaked.item_id,
+      qty,
+      amount_inr: Math.round(bomResult.totalEstimatedCostInr),
+      baked_item_created_new: bakedCreatedNew,
+      production_raw_deltas: rawDeltas,
+      movement_ids: movementIds,
+    });
+
+    await writeLocalDatabase(db);
+    return {
+      itemName: targetBaked.name,
+      quantityProduced: qty,
+      unit: targetBaked.unit,
+      newBakedQtyInStock: targetBaked.qty_in_stock,
+      bakedItemCreatedNew: bakedCreatedNew,
+      deductedIngredients: bomResult.deductedLines,
+      allIngredients: bomResult.ingredients,
+      warnings: bomResult.warnings,
+      totalEstimatedCostInr: bomResult.totalEstimatedCostInr,
+      estimatedUnitCostInr: bomResult.estimatedUnitCostInr,
+      recipeFound: bomResult.recipeFound,
+      notes: cleanNotes,
       state: db,
     };
   });

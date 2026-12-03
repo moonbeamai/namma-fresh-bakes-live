@@ -25,6 +25,7 @@ import {
   Activity,
   FileSpreadsheet,
   BellRing,
+  ChefHat,
   Clock,
   IndianRupee,
 } from "lucide-react";
@@ -65,6 +66,7 @@ interface RegistersColumnProps {
   onOpenWhatsAppNudge: (retailer: Retailer) => void;
   onOpenDailyPulse: () => void;
   onOpenExport: () => void;
+  onOpenLogBatch: () => void;
   isBusy: boolean;
 }
 
@@ -87,6 +89,7 @@ export function RegistersColumn({
   onOpenWhatsAppNudge,
   onOpenDailyPulse,
   onOpenExport,
+  onOpenLogBatch,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -324,6 +327,22 @@ export function RegistersColumn({
             </div>
           ) : activeTab === "inventory" ? (
             <div className="flex flex-col gap-3">
+              {/* Compact Inventory Action Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#5F6368]">
+                  Live stock &amp; BOM batch production
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenLogBatch}
+                  disabled={isBusy}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-3 py-1 text-[11px] font-semibold text-white shadow-2xs hover:bg-[#1765CC] disabled:opacity-50 cursor-pointer"
+                >
+                  <ChefHat className="h-3.5 w-3.5" />
+                  Log Bake / Batch
+                </button>
+              </div>
+
               {/* Prominent Two-Pill Segmented Toggle */}
               <div className="grid grid-cols-2 gap-1 rounded-full border border-[#E8EAED] bg-[#F8F9FA] p-1">
                 <button

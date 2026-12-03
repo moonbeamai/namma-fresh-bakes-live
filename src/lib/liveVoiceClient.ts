@@ -545,6 +545,16 @@ export class LiveVoiceClient {
               ...(rawArgs.language ? { language: rawArgs.language } : {}),
             };
             break;
+          case "logProductionBatch":
+            toolName = "logProductionBatch";
+            toolArgs = {
+              itemName: rawArgs.itemName ?? rawArgs.item_name ?? "",
+              quantityProduced: Number(
+                rawArgs.quantityProduced ?? rawArgs.qty ?? rawArgs.quantity ?? 0
+              ),
+              ...(rawArgs.notes ? { notes: String(rawArgs.notes) } : {}),
+            };
+            break;
           default:
             toolName = call.name || "";
             toolArgs = rawArgs;

@@ -14,6 +14,7 @@ import {
   getPartyBalance,
   getPendingPaymentsSummary,
   logOrCheckUtilityBill,
+  logProductionBatch,
   logStockOrPayment,
   prepareWhatsAppNudge,
   requestOwnerApproval,
@@ -217,6 +218,21 @@ export async function POST(request: Request) {
 
       case "listAllInventory": {
         const outcome = await getInventoryStatus(undefined);
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "logProductionBatch": {
+        const itemName = str(args, "itemName") || str(args, "item_name");
+        const quantityProduced =
+          num(args, "quantityProduced") || num(args, "qty") || num(args, "quantity");
+        const notes = str(args, "notes");
+        const outcome = await logProductionBatch({
+          itemName,
+          quantityProduced,
+          notes: notes || undefined,
+        });
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });
