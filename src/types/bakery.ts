@@ -39,6 +39,8 @@ import type {
   SupplierCreditReminderItem,
   UndoRecord,
   UtilityBill,
+  WastageDisposition,
+  WastageEntry,
   WhatsAppKhataNudgeResult,
 } from "@/lib/bakeryStore";
 
@@ -83,6 +85,8 @@ export type {
   SupplierCreditReminderItem,
   UndoRecord,
   UtilityBill,
+  WastageDisposition,
+  WastageEntry,
   WhatsAppKhataNudgeResult,
 };
 

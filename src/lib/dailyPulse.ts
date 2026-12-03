@@ -18,6 +18,8 @@ export interface DailyProfitAndCashflowPulse {
   todaysOutflowsInr: number;
   todaysRawSupplierSpendInr: number;
   todaysUtilityAndExpenseOutflowsInr: number;
+  wastageLossTodayInr: number;
+  clearanceRecoveredTodayInr: number;
   netDailyCashflowInr: number;
   estimatedGrossMarginInr: number;
   estimatedGrossMarginPct: number;
@@ -108,10 +110,22 @@ export function computeDailyProfitAndCashflowPulse(
   const todaysOutflowsInr =
     todaysRawSupplierSpendInr + todaysUtilityAndExpenseOutflowsInr;
 
+  const todaysWastageEntries = (state.wastage_entries ?? []).filter(
+    (w) => (w.dateIst || getIstDateKey(w.timestamp)) === todayKey
+  );
+  const wastageLossTodayInr = todaysWastageEntries.reduce(
+    (sum, w) => sum + w.estimatedCostLossInr,
+    0
+  );
+  const clearanceRecoveredTodayInr = todaysWastageEntries.reduce(
+    (sum, w) => sum + w.recoveredAmountInr,
+    0
+  );
+
   const netDailyCashflowInr = cashCollectedTodayInr - todaysOutflowsInr;
 
   const estimatedGrossMarginInr =
-    todaysGrossSalesInr - todaysRawSupplierSpendInr;
+    todaysGrossSalesInr - todaysRawSupplierSpendInr - wastageLossTodayInr;
   const estimatedGrossMarginPct =
     todaysGrossSalesInr > 0
       ? Math.round((estimatedGrossMarginInr / todaysGrossSalesInr) * 1000) / 10
@@ -155,7 +169,11 @@ export function computeDailyProfitAndCashflowPulse(
     )}. ` +
     `Estimated gross margin is ${
       estimatedGrossMarginInr >= 0 ? "" : "-"
-    }${formatInr(estimatedGrossMarginInr)} (${estimatedGrossMarginPct}%). ` +
+    }${formatInr(estimatedGrossMarginInr)} (${estimatedGrossMarginPct}%)${
+      wastageLossTodayInr > 0
+        ? `, after accounting for ${formatInr(wastageLossTodayInr)} in today's wastage/spoilage`
+        : ""
+    }. ` +
     `Working capital stands at ${formatInr(toReceiveInr)} to receive, ${formatInr(
       toPaySuppliersInr
     )} to pay suppliers, and ${formatInr(
@@ -175,11 +193,13 @@ export function computeDailyProfitAndCashflowPulse(
     todaysOutflowsInr,
     todaysRawSupplierSpendInr,
     todaysUtilityAndExpenseOutflowsInr,
+    wastageLossTodayInr,
+    clearanceRecoveredTodayInr,
     netDailyCashflowInr,
     estimatedGrossMarginInr,
     estimatedGrossMarginPct,
     marginEstimateLabel:
-      "Operational estimate: Today's Gross Sales minus Today's Direct Raw Material & Supplier Spend",
+      "Operational estimate: Today's Gross Sales minus Direct Raw Supplier Spend & Today's Wastage/Spoilage",
     workingCapital: {
       toReceiveInr,
       toPaySuppliersInr,

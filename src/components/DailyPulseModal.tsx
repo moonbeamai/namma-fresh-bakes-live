@@ -44,6 +44,7 @@ export function DailyPulseModal({
             utility_bills: [],
             overnight_orders: [],
             stock_movements: [],
+            wastage_entries: [],
           }),
     [db]
   );
@@ -290,6 +291,29 @@ export function DailyPulseModal({
                     ({pulse.estimatedGrossMarginPct}%)
                   </span>
                 </div>
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#E8EAED] pt-2 text-[11px]">
+              <span className="font-medium text-[#5F6368]">
+                Today&apos;s Wastage / Spoilage
+              </span>
+              <div className="flex flex-wrap items-center gap-2 font-mono">
+                {pulse.clearanceRecoveredTodayInr > 0 && (
+                  <span className="rounded-full bg-[#E6F4EA] px-2 py-0.5 text-[10px] font-semibold text-[#1E8E3E]">
+                    Clearance +₹
+                    {pulse.clearanceRecoveredTodayInr.toLocaleString("en-IN")}
+                  </span>
+                )}
+                <span
+                  className={`font-semibold ${
+                    pulse.wastageLossTodayInr > 0
+                      ? "text-[#D93025]"
+                      : "text-[#5F6368]"
+                  }`}
+                >
+                  -₹{pulse.wastageLossTodayInr.toLocaleString("en-IN")}
+                </span>
               </div>
             </div>
           </div>

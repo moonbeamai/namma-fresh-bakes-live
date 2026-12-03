@@ -17,6 +17,7 @@ import {
   logProductionBatch,
   logStockOrPayment,
   prepareWhatsAppNudge,
+  recordDayEndCloseout,
   requestOwnerApproval,
   resolveApprovalRequest,
   undoLastAction,
@@ -29,6 +30,7 @@ import {
   type ScannedBillLineItem,
   type ScannedItemInventoryCategory,
   type StockOrPaymentActionType,
+  type WastageDisposition,
 } from "@/lib/bakeryStore";
 
 type ToolArgs = Record<string, unknown>;
@@ -231,6 +233,30 @@ export async function POST(request: Request) {
         const outcome = await logProductionBatch({
           itemName,
           quantityProduced,
+          notes: notes || undefined,
+        });
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "recordDayEndCloseout": {
+        const itemName = str(args, "itemName") || str(args, "item_name");
+        const quantity =
+          num(args, "quantity") || num(args, "qty");
+        const rawDisp = str(args, "disposition");
+        const disposition: WastageDisposition =
+          rawDisp === "clearance_discount"
+            ? "clearance_discount"
+            : "wastage_spoiled";
+        const discountedUnitPriceRaw = num(args, "discountedUnitPrice");
+        const notes = str(args, "notes");
+        const outcome = await recordDayEndCloseout({
+          itemName,
+          quantity,
+          disposition,
+          discountedUnitPrice:
+            discountedUnitPriceRaw > 0 ? discountedUnitPriceRaw : undefined,
           notes: notes || undefined,
         });
         const latency_ms = Math.max(1, Math.round(performance.now() - start));

@@ -54,6 +54,67 @@ export interface BatchUnitCostEstimate {
   matchedIngredientsCount: number;
 }
 
+export function getDefaultShelfLifeHours(productName: string): number {
+  const q = normalizeName(productName);
+  if (
+    q.includes("puff") ||
+    q.includes("cream") ||
+    q.includes("pastry") ||
+    q.includes("cake")
+  ) {
+    return 24;
+  }
+  if (q.includes("rusk") || q.includes("biscuit") || q.includes("cookie")) {
+    return 336;
+  }
+  return 48;
+}
+
+export interface BakedFreshnessInfo {
+  shelfLifeHours: number;
+  remainingHours: number | null;
+  isExpiringSoon: boolean;
+  isExpired: boolean;
+}
+
+export function getBakedFreshnessStatus(
+  item: { name: string; shelfLifeHours?: number; lastBakedAt?: string },
+  referenceNowMs: number
+): BakedFreshnessInfo {
+  const shelfLifeHours =
+    item.shelfLifeHours && item.shelfLifeHours > 0
+      ? item.shelfLifeHours
+      : getDefaultShelfLifeHours(item.name);
+
+  if (!item.lastBakedAt || referenceNowMs <= 0) {
+    return {
+      shelfLifeHours,
+      remainingHours: null,
+      isExpiringSoon: false,
+      isExpired: false,
+    };
+  }
+
+  const bakedMs = new Date(item.lastBakedAt).getTime();
+  if (Number.isNaN(bakedMs)) {
+    return {
+      shelfLifeHours,
+      remainingHours: null,
+      isExpiringSoon: false,
+      isExpired: false,
+    };
+  }
+
+  const elapsedHours = (referenceNowMs - bakedMs) / (1000 * 60 * 60);
+  const remainingHours = Math.round((shelfLifeHours - elapsedHours) * 10) / 10;
+  return {
+    shelfLifeHours,
+    remainingHours,
+    isExpired: remainingHours <= 0,
+    isExpiringSoon: remainingHours <= 6,
+  };
+}
+
 export function roundQty3(value: number): number {
   return Math.round((value + Number.EPSILON) * 1000) / 1000;
 }

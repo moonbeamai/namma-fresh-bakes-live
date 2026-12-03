@@ -323,29 +323,54 @@ export function generateGstKhataCsv(
     "Payment Status",
   ];
 
-  const sorted = [...(state.khata_entries ?? [])].sort(
-    (a, b) =>
-      new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-  );
-
-  const rows = sorted.map((entry) => {
+  const khataRows = (state.khata_entries ?? []).map((entry) => {
     const gst = classifyKhataEntryGst(entry);
-    return [
-      formatIstDateTime(entry.created_at),
-      entry.txn_id,
-      entry.direction.toUpperCase(),
-      entry.category,
-      entry.party_name,
-      entry.description,
-      gst.hsnCode,
-      gst.gstRatePct,
-      gst.taxableValueInr,
-      gst.cgstInr,
-      gst.sgstInr,
-      entry.status === "undone" ? 0 : entry.amount_inr,
-      gst.paymentStatus,
-    ];
+    return {
+      sortMs: new Date(entry.created_at).getTime(),
+      row: [
+        formatIstDateTime(entry.created_at),
+        entry.txn_id,
+        entry.direction.toUpperCase(),
+        entry.category,
+        entry.party_name,
+        entry.description,
+        gst.hsnCode,
+        gst.gstRatePct,
+        gst.taxableValueInr,
+        gst.cgstInr,
+        gst.sgstInr,
+        entry.status === "undone" ? 0 : entry.amount_inr,
+        gst.paymentStatus,
+      ],
+    };
   });
+
+  const wastageRows = (state.wastage_entries ?? [])
+    .filter((w) => w.disposition === "wastage_spoiled")
+    .map((w) => ({
+      sortMs: new Date(w.timestamp).getTime(),
+      row: [
+        formatIstDateTime(w.timestamp),
+        w.id,
+        "OUT",
+        "wastage_writeoff",
+        "Spoilage / Wastage",
+        `Day-end wastage: ${w.quantity} ${w.unit} ${w.itemName}${
+          w.notes ? ` (${w.notes})` : ""
+        }`,
+        "1905",
+        0,
+        round2(w.estimatedCostLossInr),
+        0,
+        0,
+        round2(w.estimatedCostLossInr),
+        "Day-End Wastage / Spoilage",
+      ],
+    }));
+
+  const rows = [...khataRows, ...wastageRows]
+    .sort((a, b) => a.sortMs - b.sortMs)
+    .map((item) => item.row);
 
   return {
     id: "gst_khata",

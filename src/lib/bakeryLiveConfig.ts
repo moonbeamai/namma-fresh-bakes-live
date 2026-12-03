@@ -305,6 +305,37 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ["itemName", "quantityProduced"],
     },
   },
+  {
+    name: "recordDayEndCloseout",
+    description:
+      "Records day-end closeout for unsold or expiring baked products: either writes off as 'wastage_spoiled' (spoilage/wastage loss affecting daily margin) or sells as 'clearance_discount' (recovering discounted cash into Khata). Deducts inventory and logs a stock movement.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        itemName: {
+          type: Type.STRING,
+          description:
+            "Baked product name with unsold stock (e.g. 'Paneer Puff', 'Buns', 'Dilpasand').",
+        },
+        quantity: {
+          type: Type.NUMBER,
+          description: "Unsold quantity being closed out (e.g. 12).",
+        },
+        disposition: {
+          type: Type.STRING,
+          enum: ["wastage_spoiled", "clearance_discount"],
+          description:
+            "Use 'wastage_spoiled' for spoiled/unsold wastage write-off, or 'clearance_discount' for evening clearance discounted cash sales.",
+        },
+        discountedUnitPrice: {
+          type: Type.NUMBER,
+          description:
+            "Optional discounted selling rate per unit in INR when disposition is 'clearance_discount'. Defaults to 50% off if omitted.",
+        },
+      },
+      required: ["itemName", "quantity", "disposition"],
+    },
+  },
 ];
 
 export const BAKERY_LIVE_TOOLS: Tool[] = [
@@ -322,7 +353,7 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, and prepareWhatsAppNudge.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, record day-end wastage or clearance closeouts, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, recordDayEndCloseout, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
@@ -361,6 +392,7 @@ export function buildBakerySystemInstruction(
     `4. Production Bake Batches (Recipe BOM Auto-Deduction) & Stock-In / Payments / Counter Sales:`,
     `   - When the baker says they baked or produced a fresh batch (e.g. "Baked 100 buns this morning", "ಇವತ್ತು ಬೆಳಿಗ್ಗೆ 100 ಬನ್ ಬೇಕ್ ಮಾಡಿದ್ದೇವೆ", "50 paneer puff ready ho gaya"): IMMEDIATELY call logProductionBatch({ itemName, quantityProduced }) so finished stock increases and recipe raw materials (Maida, Sugar, Ghee/Oil) are auto-deducted atomically, then speak back the updated finished stock count and deducted ingredient summary in the speaker's language.`,
     `   - For raw material deliveries (supplier_stock_in), payments (b2b_payment, supplier_payment), or counter collections/sales, read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless already confirmed.`,
+    `   - Day-End Unsold Stock & Wastage Closeout: When the owner reports leftover/unsold/expired items for wastage or clearance (e.g. "12 paneer puffs unsold today, mark as wastage", "ಇವತ್ತು 12 ಪನೀರ್ ಪಫ್ ಉಳಿದಿದೆ, ವೇಸ್ಟೇಜ್ ಹಾಕಿ", or "Sell 15 buns at ₹8 clearance"): IMMEDIATELY call recordDayEndCloseout({ itemName, quantity, disposition, discountedUnitPrice }), update stock and daily margin, and confirm back aloud in the speaker's language.`,
     `5. Undo, Bill Payments & WhatsApp Khata Nudges:`,
     `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
     `   - When the owner asks to send, prepare, or draft a WhatsApp payment reminder or Khata nudge for a retailer (e.g. "Send a WhatsApp reminder to Ramesh Cafe in Kannada", "Ramesh Cafe-ge Kannada-dalli WhatsApp reminder ready maadi"), immediately call prepareWhatsAppNudge({ partyName, language }) (passing "kn", "hi", or "en"), which opens the preview modal in the UI, and briefly confirm the ₹ balance and ready-to-send status aloud in the user's spoken language.`,

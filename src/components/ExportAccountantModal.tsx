@@ -36,6 +36,7 @@ const EMPTY_DB: BakeryDatabase = {
   utility_bills: [],
   overnight_orders: [],
   stock_movements: [],
+  wastage_entries: [],
 };
 
 function getFileIcon(id: GeneratedCsvFile["id"]) {

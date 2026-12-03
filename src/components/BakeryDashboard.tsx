@@ -21,6 +21,7 @@ import {
 import { DailyPulseModal } from "@/components/DailyPulseModal";
 import { ExportAccountantModal } from "@/components/ExportAccountantModal";
 import { LogBatchModal } from "@/components/LogBatchModal";
+import { DayEndCloseoutModal } from "@/components/DayEndCloseoutModal";
 import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
@@ -54,6 +55,8 @@ import type {
   Supplier,
   UndoRecord,
   UserRole,
+  WastageDisposition,
+  WastageEntry,
 } from "@/types/bakery";
 
 interface ToolApiResponse<T = Record<string, unknown>> {
@@ -114,6 +117,8 @@ export function BakeryDashboard() {
   const [dailyPulseOpen, setDailyPulseOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [logBatchOpen, setLogBatchOpen] = useState(false);
+  const [dayEndCloseoutOpen, setDayEndCloseoutOpen] = useState(false);
+  const [syncedNowMs, setSyncedNowMs] = useState(0);
   const [morningBriefingOpen, setMorningBriefingOpen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
@@ -153,6 +158,7 @@ export function BakeryDashboard() {
       const data = (await res.json()) as ToolApiResponse;
       if (data.ok && data.state) {
         setDb(data.state);
+        setSyncedNowMs(Date.now());
       }
       if (data.storageBackend) {
         setStorageBackend(data.storageBackend);
@@ -170,6 +176,7 @@ export function BakeryDashboard() {
         if (cancelled) return;
         if (data.ok && data.state) {
           setDb(data.state);
+          setSyncedNowMs(Date.now());
           if (data.storageBackend) {
             setStorageBackend(data.storageBackend);
           }
@@ -278,6 +285,7 @@ export function BakeryDashboard() {
         const toolName = call.name || "bakery_tool";
         if (res.state) {
           setDb(res.state);
+          setSyncedNowMs(Date.now());
         } else {
           void refreshState();
         }
@@ -634,6 +642,24 @@ export function BakeryDashboard() {
           }`;
           setActiveTab("inventory");
           setInventorySubTab("baked");
+        } else if (toolName === "recordDayEndCloseout" && res.ok) {
+          const entry = result.wastageEntry as WastageEntry | undefined;
+          const newQty = Number(result.newQtyInStock ?? 0);
+          if (entry) {
+            const isWastage = entry.disposition === "wastage_spoiled";
+            title = isWastage
+              ? `Day-End Wastage · -${entry.quantity} ${entry.unit} ${entry.itemName}`
+              : `Day-End Clearance · ${entry.quantity} ${entry.unit} ${entry.itemName}`;
+            summary = isWastage
+              ? `Write-off ₹${entry.estimatedCostLossInr.toLocaleString(
+                  "en-IN"
+                )} cost loss. Remaining stock: ${newQty} ${entry.unit}.`
+              : `Clearance recovered +₹${entry.recoveredAmountInr.toLocaleString(
+                  "en-IN"
+                )} to Khata. Remaining stock: ${newQty} ${entry.unit}.`;
+          }
+          setActiveTab("inventory");
+          setInventorySubTab("baked");
         }
 
         upsertFeedItem({
@@ -762,6 +788,7 @@ export function BakeryDashboard() {
       }
       if (data.state) {
         setDb(data.state);
+        setSyncedNowMs(Date.now());
       }
       return data;
     },
@@ -779,6 +806,7 @@ export function BakeryDashboard() {
       const data = (await res.json()) as ToolApiResponse;
       if (data.ok && data.state) {
         setDb(data.state);
+        setSyncedNowMs(Date.now());
         if (data.storageBackend) {
           setStorageBackend(data.storageBackend);
         }
@@ -1665,6 +1693,8 @@ export function BakeryDashboard() {
     setNudgeTarget(null);
     setDailyPulseOpen(false);
     setExportModalOpen(false);
+    setLogBatchOpen(false);
+    setDayEndCloseoutOpen(false);
   };
 
   const handleTryDemoStep = (step: GuidedDemoStep) => {
@@ -1988,6 +2018,78 @@ export function BakeryDashboard() {
     }
   };
 
+  const handleRecordDayEndCloseout = async (input: {
+    itemName: string;
+    quantity: number;
+    disposition: WastageDisposition;
+    discountedUnitPrice?: number;
+    notes?: string;
+  }): Promise<boolean> => {
+    if (isBusy) return false;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "recordDayEndCloseout",
+      title: `Recording Day-End Closeout · ${input.itemName}`,
+      summary: "Updating Baked Products stock, Daily Pulse & Stock Movements...",
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        wastageEntry: WastageEntry;
+        newQtyInStock: number;
+      }>("recordDayEndCloseout", { ...input });
+
+      if (res.ok && res.result?.wastageEntry) {
+        const entry = res.result.wastageEntry;
+        const newQty = res.result.newQtyInStock;
+        const isWastage = entry.disposition === "wastage_spoiled";
+
+        setActiveTab("inventory");
+        setInventorySubTab("baked");
+        upsertFeedItem({
+          id: feedId,
+          tool: "recordDayEndCloseout",
+          title: isWastage
+            ? `Day-End Wastage · -${entry.quantity} ${entry.unit} ${entry.itemName}`
+            : `Clearance Sale · +₹${entry.recoveredAmountInr.toLocaleString("en-IN")} (${entry.itemName})`,
+          summary: isWastage
+            ? `Logged ₹${entry.estimatedCostLossInr.toLocaleString(
+                "en-IN"
+              )} spoilage loss. Remaining: ${newQty} ${entry.unit}.`
+            : `Sold ${entry.quantity} ${entry.unit} at discount; recovered +₹${entry.recoveredAmountInr.toLocaleString(
+                "en-IN"
+              )} into Khata. Remaining: ${newQty} ${entry.unit}.`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: isWastage
+            ? { loss: `-₹${entry.estimatedCostLossInr.toLocaleString("en-IN")}` }
+            : { recovered: `+₹${entry.recoveredAmountInr.toLocaleString("en-IN")}` },
+        });
+        return true;
+      }
+
+      upsertFeedItem({
+        id: feedId,
+        tool: "recordDayEndCloseout",
+        title: "Day-End Closeout Failed",
+        summary: res.error ?? "Unable to record day-end closeout.",
+        status: "blocked",
+        latency_ms: res.latency_ms,
+        timestamp: formatTimeNow(),
+      });
+      return false;
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const pendingApprovalCount =
     db?.approval_queue.filter((r) => r.status === "pending").length ?? 0;
 
@@ -2087,6 +2189,7 @@ export function BakeryDashboard() {
           <div className="lg:col-span-4">
             <RegistersColumn
               db={db}
+              nowMs={syncedNowMs}
               storageBackend={storageBackend}
               role={role}
               activeTab={activeTab}
@@ -2101,6 +2204,10 @@ export function BakeryDashboard() {
               onOpenDailyPulse={() => setDailyPulseOpen(true)}
               onOpenExport={() => setExportModalOpen(true)}
               onOpenLogBatch={() => setLogBatchOpen(true)}
+              onOpenDayEndCloseout={() => {
+                setSyncedNowMs(Date.now());
+                setDayEndCloseoutOpen(true);
+              }}
               isBusy={isBusy}
             />
           </div>
@@ -2159,6 +2266,16 @@ export function BakeryDashboard() {
           isBusy={isBusy}
           onClose={() => setLogBatchOpen(false)}
           onConfirmBatch={handleLogProductionBatch}
+        />
+      )}
+
+      {dayEndCloseoutOpen && (
+        <DayEndCloseoutModal
+          db={db}
+          nowMs={syncedNowMs}
+          isBusy={isBusy}
+          onClose={() => setDayEndCloseoutOpen(false)}
+          onConfirmCloseout={handleRecordDayEndCloseout}
         />
       )}
 

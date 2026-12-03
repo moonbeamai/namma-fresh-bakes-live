@@ -28,12 +28,14 @@ import {
   ChefHat,
   Clock,
   IndianRupee,
+  Moon,
 } from "lucide-react";
 import {
   computeDailyProfitAndCashflowPulse,
   getIstDateKey,
 } from "@/lib/dailyPulse";
 import { computeAllCreditReminders } from "@/lib/creditReminders";
+import { getBakedFreshnessStatus } from "@/lib/bakeryRecipes";
 import type {
   ApprovalRequest,
   BakeryDatabase,
@@ -50,6 +52,7 @@ import type {
 
 interface RegistersColumnProps {
   db: BakeryDatabase | null;
+  nowMs: number;
   storageBackend: StorageBackend | null;
   role: UserRole;
   activeTab: RegisterTab;
@@ -67,6 +70,7 @@ interface RegistersColumnProps {
   onOpenDailyPulse: () => void;
   onOpenExport: () => void;
   onOpenLogBatch: () => void;
+  onOpenDayEndCloseout: () => void;
   isBusy: boolean;
 }
 
@@ -76,6 +80,7 @@ function isCashFlowEntry(entry: KhataEntry): boolean {
 
 export function RegistersColumn({
   db,
+  nowMs,
   storageBackend,
   role,
   activeTab,
@@ -90,6 +95,7 @@ export function RegistersColumn({
   onOpenDailyPulse,
   onOpenExport,
   onOpenLogBatch,
+  onOpenDayEndCloseout,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -330,17 +336,28 @@ export function RegistersColumn({
               {/* Compact Inventory Action Header */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-[#5F6368]">
-                  Live stock &amp; BOM batch production
+                  Live stock, BOM &amp; expiry
                 </span>
-                <button
-                  type="button"
-                  onClick={onOpenLogBatch}
-                  disabled={isBusy}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-3 py-1 text-[11px] font-semibold text-white shadow-2xs hover:bg-[#1765CC] disabled:opacity-50 cursor-pointer"
-                >
-                  <ChefHat className="h-3.5 w-3.5" />
-                  Log Bake / Batch
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onOpenLogBatch}
+                    disabled={isBusy}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#1A73E8] px-2.5 py-1 text-[11px] font-semibold text-white shadow-2xs hover:bg-[#1765CC] disabled:opacity-50 cursor-pointer"
+                  >
+                    <ChefHat className="h-3 w-3" />
+                    Log Bake / Batch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenDayEndCloseout}
+                    disabled={isBusy}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#FAD29C] bg-[#FEF7E0] px-2.5 py-1 text-[11px] font-semibold text-[#B06000] hover:bg-[#FAD29C]/40 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Moon className="h-3 w-3" />
+                    Day-End Closeout
+                  </button>
+                </div>
               </div>
 
               {/* Prominent Two-Pill Segmented Toggle */}
@@ -434,18 +451,42 @@ export function RegistersColumn({
                   {db.baked_products.map((item) => {
                     const bakeTrigger =
                       item.qty_in_stock <= item.batch_trigger_threshold;
+                    const freshness = getBakedFreshnessStatus(item, nowMs);
                     return (
                       <div
                         key={item.item_id}
                         className={`flex items-center justify-between gap-2 rounded-xl border p-3 ${
-                          bakeTrigger
+                          freshness.isExpired
+                            ? "border-[#FAD2CF] bg-[#FCE8E6]/45"
+                            : freshness.isExpiringSoon
+                            ? "border-[#FAD29C] bg-[#FEF7E0]/55"
+                            : bakeTrigger
                             ? "border-[#D2E3FC] bg-[#E8F0FE]/45"
                             : "border-[#E8EAED] bg-[#F8F9FA]/60"
                         }`}
                       >
-                        <div>
-                          <div className="text-xs font-semibold text-[#202124]">
-                            {item.name}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-[#202124]">
+                              {item.name}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                freshness.isExpired
+                                  ? "bg-[#FCE8E6] text-[#D93025] ring-1 ring-[#FAD2CF]"
+                                  : freshness.isExpiringSoon
+                                  ? "bg-[#FEF7E0] text-[#B06000] ring-1 ring-[#FAD29C]"
+                                  : "bg-[#F1F3F4] text-[#5F6368]"
+                              }`}
+                            >
+                              <Clock className="h-2.5 w-2.5" />
+                              {freshness.isExpired
+                                ? "Expired • Closeout"
+                                : freshness.isExpiringSoon &&
+                                  freshness.remainingHours !== null
+                                ? `Expiring Tonight (${freshness.remainingHours}h)`
+                                : `${freshness.shelfLifeHours}h shelf life`}
+                            </span>
                           </div>
                           <div className="mt-0.5 text-[11px] font-medium text-[#202124]">
                             Sell ₹{item.selling_price_inr.toLocaleString("en-IN")}{" "}

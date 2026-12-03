@@ -34,6 +34,7 @@ import {
   calculateBatchIngredients,
   estimateBatchUnitCost,
   findBakeryRecipe,
+  getDefaultShelfLifeHours,
   roundQty3,
   type BatchIngredientCalculationLine,
   type BatchIngredientsResult,
@@ -87,6 +88,23 @@ export interface BakedProductItem {
   qty_in_stock: number;
   selling_price_inr: number;
   batch_trigger_threshold: number;
+  shelfLifeHours?: number;
+  lastBakedAt?: string;
+}
+
+export type WastageDisposition = "wastage_spoiled" | "clearance_discount";
+
+export interface WastageEntry {
+  id: string;
+  dateIst: string;
+  timestamp: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  disposition: WastageDisposition;
+  recoveredAmountInr: number;
+  estimatedCostLossInr: number;
+  notes: string;
 }
 
 export interface Supplier {
@@ -223,6 +241,8 @@ export type StockMovementChannel =
   | "Scanned Bill Restock"
   | "Production Batch"
   | "Production Batch Consumption"
+  | "Day-End Wastage"
+  | "Day-End Clearance Sale"
   | "Manual Adjustment";
 
 export interface StockMovement {
@@ -251,6 +271,7 @@ export interface UndoRecord {
     | "supplier_stock_in"
     | "baked_batch_in"
     | "production_batch"
+    | "day_end_closeout"
     | "supplier_payment"
     | "b2b_payment"
     | "counter_collection"
@@ -274,6 +295,7 @@ export interface UndoRecord {
   scanned_raw_deltas?: ScannedRawDelta[];
   production_raw_deltas?: ProductionRawDelta[];
   baked_item_created_new?: boolean;
+  wastage_id?: string;
   supplier_created_new?: boolean;
   bill_created_new?: boolean;
   movement_ids?: string[];
@@ -289,6 +311,7 @@ export interface BakeryDatabase {
   utility_bills: UtilityBill[];
   overnight_orders: OvernightOrder[];
   stock_movements: StockMovement[];
+  wastage_entries: WastageEntry[];
   bakeryUpiId?: string;
   undo_stack?: UndoRecord[];
 }
@@ -305,6 +328,7 @@ const COLLECTIONS = {
   utility_bills: "utility_bills",
   overnight_orders: "overnight_orders",
   stock_movements: "stock_movements",
+  wastage_entries: "wastage_entries",
   meta: "_bakery_meta",
 } as const;
 
@@ -363,6 +387,10 @@ function daysFromToday(offsetDays: number): string {
   return d.toISOString();
 }
 
+function hoursAgoIso(hoursAgo: number): string {
+  return new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
+}
+
 function nextFifthOfMonthIso(): string {
   const now = new Date();
   const year = now.getFullYear();
@@ -419,6 +447,8 @@ export function createSeedDatabase(): BakeryDatabase {
         qty_in_stock: 120,
         selling_price_inr: 15,
         batch_trigger_threshold: 30,
+        shelfLifeHours: 48,
+        lastBakedAt: hoursAgoIso(12),
       },
       {
         item_id: "baked_paneer_puff",
@@ -427,6 +457,8 @@ export function createSeedDatabase(): BakeryDatabase {
         qty_in_stock: 80,
         selling_price_inr: 25,
         batch_trigger_threshold: 20,
+        shelfLifeHours: 24,
+        lastBakedAt: hoursAgoIso(20),
       },
       {
         item_id: "baked_dilpasand",
@@ -435,6 +467,8 @@ export function createSeedDatabase(): BakeryDatabase {
         qty_in_stock: 45,
         selling_price_inr: 60,
         batch_trigger_threshold: 15,
+        shelfLifeHours: 48,
+        lastBakedAt: hoursAgoIso(10),
       },
     ],
     suppliers: [
@@ -683,6 +717,20 @@ export function createSeedDatabase(): BakeryDatabase {
         amountInr: 675,
       }),
     ],
+    wastage_entries: [
+      {
+        id: "was_seed_001",
+        dateIst: getIstDateKey(daysFromToday(0)),
+        timestamp: daysFromToday(0),
+        itemName: "Paneer Puff",
+        quantity: 6,
+        unit: "pcs",
+        disposition: "wastage_spoiled",
+        recoveredAmountInr: 0,
+        estimatedCostLossInr: 90,
+        notes: "Unsold tray closeout sample",
+      },
+    ],
     bakeryUpiId: DEFAULT_BAKERY_UPI_ID,
     undo_stack: [],
   };
@@ -715,6 +763,9 @@ async function ensureLocalDatabaseFile(): Promise<BakeryDatabase> {
     if (isValidDatabase(parsed)) {
       if (!Array.isArray(parsed.stock_movements)) {
         parsed.stock_movements = [];
+      }
+      if (!Array.isArray(parsed.wastage_entries)) {
+        parsed.wastage_entries = [];
       }
       if (!Array.isArray(parsed.undo_stack)) {
         parsed.undo_stack = [];
@@ -774,6 +825,7 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     billSnap,
     overnightSnap,
     movementsSnap,
+    wastageSnap,
   ] = await Promise.all([
     fsDb.collection(COLLECTIONS.raw_materials).get(),
     fsDb.collection(COLLECTIONS.baked_products).get(),
@@ -784,6 +836,7 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     fsDb.collection(COLLECTIONS.utility_bills).get(),
     fsDb.collection(COLLECTIONS.overnight_orders).get(),
     fsDb.collection(COLLECTIONS.stock_movements).get(),
+    fsDb.collection(COLLECTIONS.wastage_entries).get(),
   ]);
 
   const ops: BatchOp[] = [];
@@ -863,6 +916,12 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     seed.stock_movements,
     (m) => m.id
   );
+  queueCollectionReset(
+    wastageSnap,
+    COLLECTIONS.wastage_entries,
+    seed.wastage_entries,
+    (w) => w.id
+  );
 
   ops.push({
     type: "set",
@@ -923,6 +982,7 @@ async function readFirestoreDatabase(
     billSnap,
     overnightSnap,
     movementsSnap,
+    wastageSnap,
     undoDoc,
     settingsDoc,
   ] = await Promise.all([
@@ -935,6 +995,7 @@ async function readFirestoreDatabase(
     fsDb.collection(COLLECTIONS.utility_bills).get(),
     fsDb.collection(COLLECTIONS.overnight_orders).get(),
     fsDb.collection(COLLECTIONS.stock_movements).get(),
+    fsDb.collection(COLLECTIONS.wastage_entries).get(),
     fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID).get(),
     fsDb.collection(COLLECTIONS.meta).doc(SETTINGS_META_DOC_ID).get(),
   ]);
@@ -999,6 +1060,12 @@ async function readFirestoreDatabase(
       (a, b) =>
         new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
+  const wastage_entries = wastageSnap.docs
+    .map((d) => d.data() as WastageEntry)
+    .sort(
+      (a, b) =>
+        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
   const undoData = undoDoc.data() as { records?: UndoRecord[] } | undefined;
   const undo_stack = Array.isArray(undoData?.records) ? undoData.records : [];
   const settingsData = settingsDoc.data() as { bakeryUpiId?: string } | undefined;
@@ -1014,6 +1081,7 @@ async function readFirestoreDatabase(
     utility_bills,
     overnight_orders,
     stock_movements,
+    wastage_entries,
     bakeryUpiId,
     undo_stack,
   };
@@ -2659,6 +2727,7 @@ export async function undoLastAction() {
             (record.kind === "retailer_credit_sale" ||
               record.kind === "baked_batch_in" ||
               record.kind === "production_batch" ||
+              record.kind === "day_end_closeout" ||
               record.kind === "counter_sale") &&
             record.item_id
               ? fsDb.collection(COLLECTIONS.baked_products).doc(record.item_id)
@@ -2883,6 +2952,20 @@ export async function undoLastAction() {
                     qty_in_stock: roundQty3(r.qty_in_stock + delta.qty_deducted),
                   });
                 }
+              }
+              break;
+            }
+            case "day_end_closeout": {
+              if (bakedRef && bakedSnap?.exists && record.qty) {
+                const b = bakedSnap.data() as BakedProductItem;
+                tx.update(bakedRef, {
+                  qty_in_stock: roundQty3(b.qty_in_stock + record.qty),
+                });
+              }
+              if (record.wastage_id) {
+                tx.delete(
+                  fsDb.collection(COLLECTIONS.wastage_entries).doc(record.wastage_id)
+                );
               }
               break;
             }
@@ -3174,6 +3257,22 @@ export async function undoLastAction() {
                 rawItem.qty_in_stock + delta.qty_deducted
               );
             }
+          }
+          break;
+        }
+        case "day_end_closeout": {
+          if (record.item_id && record.qty) {
+            const baked = db.baked_products.find(
+              (b) => b.item_id === record.item_id
+            );
+            if (baked) {
+              baked.qty_in_stock = roundQty3(baked.qty_in_stock + record.qty);
+            }
+          }
+          if (record.wastage_id) {
+            db.wastage_entries = (db.wastage_entries ?? []).filter(
+              (w) => w.id !== record.wastage_id
+            );
           }
           break;
         }
@@ -4686,12 +4785,20 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
           targetBaked = {
             ...matchedBaked,
             qty_in_stock: roundQty3(matchedBaked.qty_in_stock + qty),
+            shelfLifeHours:
+              matchedBaked.shelfLifeHours ??
+              getDefaultShelfLifeHours(matchedBaked.name),
+            lastBakedAt: nowIso,
           };
           tx.update(
             fsDb
               .collection(COLLECTIONS.baked_products)
               .doc(matchedBaked.item_id),
-            { qty_in_stock: targetBaked.qty_in_stock }
+            {
+              qty_in_stock: targetBaked.qty_in_stock,
+              shelfLifeHours: targetBaked.shelfLifeHours,
+              lastBakedAt: nowIso,
+            }
           );
         } else {
           bakedCreatedNew = true;
@@ -4706,6 +4813,8 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
             qty_in_stock: roundQty3(qty),
             selling_price_inr: recipe?.defaultSellingPriceInr ?? 20,
             batch_trigger_threshold: 20,
+            shelfLifeHours: getDefaultShelfLifeHours(resolvedName),
+            lastBakedAt: nowIso,
           };
           tx.set(
             fsDb.collection(COLLECTIONS.baked_products).doc(itemId),
@@ -4834,6 +4943,9 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
     let bakedCreatedNew = false;
     if (targetBaked) {
       targetBaked.qty_in_stock = roundQty3(targetBaked.qty_in_stock + qty);
+      targetBaked.shelfLifeHours =
+        targetBaked.shelfLifeHours ?? getDefaultShelfLifeHours(targetBaked.name);
+      targetBaked.lastBakedAt = nowIso;
     } else {
       bakedCreatedNew = true;
       const slug = normalizeText(resolvedName)
@@ -4846,6 +4958,8 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
         qty_in_stock: roundQty3(qty),
         selling_price_inr: recipe?.defaultSellingPriceInr ?? 20,
         batch_trigger_threshold: 20,
+        shelfLifeHours: getDefaultShelfLifeHours(resolvedName),
+        lastBakedAt: nowIso,
       };
       db.baked_products.push(targetBaked);
     }
@@ -4937,6 +5051,336 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
       estimatedUnitCostInr: bomResult.estimatedUnitCostInr,
       recipeFound: bomResult.recipeFound,
       notes: cleanNotes,
+      state: db,
+    };
+  });
+}
+
+// ============================================================================
+// Batch Expiry & Day-End Unsold Stock / Wastage Closeout
+// ============================================================================
+
+export interface RecordDayEndCloseoutInput {
+  itemName: string;
+  quantity: number;
+  disposition: WastageDisposition;
+  discountedUnitPrice?: number;
+  notes?: string;
+}
+
+export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
+  return withLock(async () => {
+    const rawItemName = input.itemName?.trim();
+    if (!rawItemName) {
+      throw new Error("Baked product name is required.");
+    }
+    const qty = Number(input.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error("Unsold quantity must be greater than zero.");
+    }
+    const disposition: WastageDisposition =
+      input.disposition === "clearance_discount"
+        ? "clearance_discount"
+        : "wastage_spoiled";
+
+    const cleanNotes = input.notes?.trim() ?? "";
+    const nowIso = new Date().toISOString();
+    const dateIst = getIstDateKey(nowIso);
+    const fsDb = getFirestoreClient();
+
+    if (fsDb) {
+      let wastageEntry!: WastageEntry;
+      let khataEntry: KhataEntry | null = null;
+      let newQtyInStock = 0;
+      let resolvedName = rawItemName;
+      let resolvedUnit = "pcs";
+      let actualDeducted = 0;
+
+      await fsDb.runTransaction(async (tx) => {
+        const [rawSnap, bakedSnap, undoSnap] = await Promise.all([
+          tx.get(fsDb.collection(COLLECTIONS.raw_materials)),
+          tx.get(fsDb.collection(COLLECTIONS.baked_products)),
+          tx.get(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID)),
+        ]);
+
+        const rawList = rawSnap.docs.map((d) => d.data() as RawMaterialItem);
+        const bakedList = bakedSnap.docs.map((d) => d.data() as BakedProductItem);
+        const existingUndo =
+          (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ??
+          [];
+
+        const matchedBaked = findByName(bakedList, rawItemName);
+        if (!matchedBaked) {
+          throw new Error(`Baked product "${rawItemName}" not found.`);
+        }
+
+        resolvedName = matchedBaked.name;
+        resolvedUnit = matchedBaked.unit;
+        actualDeducted = Math.min(
+          Math.max(0, roundQty3(matchedBaked.qty_in_stock)),
+          qty
+        );
+        newQtyInStock = Math.max(
+          0,
+          roundQty3(matchedBaked.qty_in_stock - actualDeducted)
+        );
+
+        const defaultClearanceUnitPrice = Math.max(
+          1,
+          Math.round(matchedBaked.selling_price_inr * 0.5)
+        );
+        const clearanceUnitPrice =
+          disposition === "clearance_discount"
+            ? Number.isFinite(input.discountedUnitPrice) &&
+              Number(input.discountedUnitPrice) > 0
+              ? Number(input.discountedUnitPrice)
+              : defaultClearanceUnitPrice
+            : 0;
+        const recoveredAmountInr =
+          disposition === "clearance_discount"
+            ? Math.max(0, Math.round(clearanceUnitPrice * qty))
+            : 0;
+
+        const bomEstimate = estimateBatchUnitCost(resolvedName, 100, rawList);
+        const unitCostInr =
+          bomEstimate.recipeFound && bomEstimate.costPerUnitInr > 0
+            ? bomEstimate.costPerUnitInr
+            : matchedBaked.selling_price_inr * 0.55;
+        const grossCostInr = Math.max(1, Math.round(unitCostInr * qty));
+        const estimatedCostLossInr =
+          disposition === "wastage_spoiled"
+            ? grossCostInr
+            : Math.max(0, grossCostInr - recoveredAmountInr);
+
+        wastageEntry = {
+          id: `was_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          dateIst,
+          timestamp: nowIso,
+          itemName: resolvedName,
+          quantity: qty,
+          unit: resolvedUnit,
+          disposition,
+          recoveredAmountInr,
+          estimatedCostLossInr,
+          notes:
+            cleanNotes ||
+            (disposition === "wastage_spoiled"
+              ? "Day-end unsold spoilage write-off"
+              : `Day-end clearance discount @ ₹${clearanceUnitPrice}/${resolvedUnit}`),
+        };
+
+        const movement = createStockMovementRecord({
+          id: `mov_${Date.now()}_close_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowIso,
+          category: "baked_product",
+          direction: "OUT",
+          channel:
+            disposition === "wastage_spoiled"
+              ? "Day-End Wastage"
+              : "Day-End Clearance Sale",
+          partyName:
+            disposition === "wastage_spoiled"
+              ? "Spoilage / Wastage"
+              : "Clearance Counter",
+          itemName: resolvedName,
+          quantity: actualDeducted > 0 ? actualDeducted : qty,
+          unit: resolvedUnit,
+          amountInr:
+            disposition === "wastage_spoiled"
+              ? estimatedCostLossInr
+              : recoveredAmountInr,
+        });
+
+        tx.update(
+          fsDb.collection(COLLECTIONS.baked_products).doc(matchedBaked.item_id),
+          { qty_in_stock: newQtyInStock }
+        );
+        tx.set(
+          fsDb.collection(COLLECTIONS.wastage_entries).doc(wastageEntry.id),
+          { ...wastageEntry }
+        );
+        tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
+          ...movement,
+        });
+
+        if (disposition === "clearance_discount" && recoveredAmountInr > 0) {
+          khataEntry = {
+            txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            direction: "in",
+            category: "counter_collection",
+            party_name: "Clearance Counter",
+            description: `Day-end clearance: ${qty} ${resolvedUnit} ${resolvedName} @ ₹${clearanceUnitPrice}`,
+            amount_inr: recoveredAmountInr,
+            payment_mode: "Cash",
+            status: "committed",
+            created_at: nowIso,
+          };
+          tx.set(
+            fsDb.collection(COLLECTIONS.khata_entries).doc(khataEntry.txn_id),
+            { ...khataEntry }
+          );
+        }
+
+        const undoRecord: UndoRecord = {
+          undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "day_end_closeout",
+          summary: `Reversed ${qty} ${resolvedUnit} ${resolvedName} ${
+            disposition === "wastage_spoiled" ? "wastage" : "clearance"
+          } closeout`,
+          item_id: matchedBaked.item_id,
+          qty: actualDeducted,
+          wastage_id: wastageEntry.id,
+          txn_id: khataEntry?.txn_id,
+          amount_inr:
+            disposition === "clearance_discount"
+              ? recoveredAmountInr
+              : estimatedCostLossInr,
+          movement_ids: [movement.id],
+        };
+        tx.set(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID), {
+          records: [...existingUndo, undoRecord],
+        });
+      });
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        wastageEntry,
+        khataEntry,
+        newQtyInStock,
+        state,
+      };
+    }
+
+    // Local JSON fallback
+    const db = await ensureLocalDatabaseFile();
+    db.undo_stack = db.undo_stack ?? [];
+    db.stock_movements = db.stock_movements ?? [];
+    db.wastage_entries = db.wastage_entries ?? [];
+
+    const matchedBaked = findByName(db.baked_products, rawItemName);
+    if (!matchedBaked) {
+      throw new Error(`Baked product "${rawItemName}" not found.`);
+    }
+
+    const actualDeducted = Math.min(
+      Math.max(0, roundQty3(matchedBaked.qty_in_stock)),
+      qty
+    );
+    matchedBaked.qty_in_stock = Math.max(
+      0,
+      roundQty3(matchedBaked.qty_in_stock - actualDeducted)
+    );
+
+    const defaultClearanceUnitPrice = Math.max(
+      1,
+      Math.round(matchedBaked.selling_price_inr * 0.5)
+    );
+    const clearanceUnitPrice =
+      disposition === "clearance_discount"
+        ? Number.isFinite(input.discountedUnitPrice) &&
+          Number(input.discountedUnitPrice) > 0
+          ? Number(input.discountedUnitPrice)
+          : defaultClearanceUnitPrice
+        : 0;
+    const recoveredAmountInr =
+      disposition === "clearance_discount"
+        ? Math.max(0, Math.round(clearanceUnitPrice * qty))
+        : 0;
+
+    const bomEstimate = estimateBatchUnitCost(
+      matchedBaked.name,
+      100,
+      db.raw_materials
+    );
+    const unitCostInr =
+      bomEstimate.recipeFound && bomEstimate.costPerUnitInr > 0
+        ? bomEstimate.costPerUnitInr
+        : matchedBaked.selling_price_inr * 0.55;
+    const grossCostInr = Math.max(1, Math.round(unitCostInr * qty));
+    const estimatedCostLossInr =
+      disposition === "wastage_spoiled"
+        ? grossCostInr
+        : Math.max(0, grossCostInr - recoveredAmountInr);
+
+    const wastageEntry: WastageEntry = {
+      id: `was_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      dateIst,
+      timestamp: nowIso,
+      itemName: matchedBaked.name,
+      quantity: qty,
+      unit: matchedBaked.unit,
+      disposition,
+      recoveredAmountInr,
+      estimatedCostLossInr,
+      notes:
+        cleanNotes ||
+        (disposition === "wastage_spoiled"
+          ? "Day-end unsold spoilage write-off"
+          : `Day-end clearance discount @ ₹${clearanceUnitPrice}/${matchedBaked.unit}`),
+    };
+    db.wastage_entries.unshift(wastageEntry);
+
+    const movement = createStockMovementRecord({
+      id: `mov_${Date.now()}_close_${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: nowIso,
+      category: "baked_product",
+      direction: "OUT",
+      channel:
+        disposition === "wastage_spoiled"
+          ? "Day-End Wastage"
+          : "Day-End Clearance Sale",
+      partyName:
+        disposition === "wastage_spoiled"
+          ? "Spoilage / Wastage"
+          : "Clearance Counter",
+      itemName: matchedBaked.name,
+      quantity: actualDeducted > 0 ? actualDeducted : qty,
+      unit: matchedBaked.unit,
+      amountInr:
+        disposition === "wastage_spoiled"
+          ? estimatedCostLossInr
+          : recoveredAmountInr,
+    });
+    db.stock_movements.unshift(movement);
+
+    let khataEntry: KhataEntry | null = null;
+    if (disposition === "clearance_discount" && recoveredAmountInr > 0) {
+      khataEntry = {
+        txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        direction: "in",
+        category: "counter_collection",
+        party_name: "Clearance Counter",
+        description: `Day-end clearance: ${qty} ${matchedBaked.unit} ${matchedBaked.name} @ ₹${clearanceUnitPrice}`,
+        amount_inr: recoveredAmountInr,
+        payment_mode: "Cash",
+        status: "committed",
+        created_at: nowIso,
+      };
+      db.khata_entries.push(khataEntry);
+    }
+
+    db.undo_stack.push({
+      undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "day_end_closeout",
+      summary: `Reversed ${qty} ${matchedBaked.unit} ${matchedBaked.name} ${
+        disposition === "wastage_spoiled" ? "wastage" : "clearance"
+      } closeout`,
+      item_id: matchedBaked.item_id,
+      qty: actualDeducted,
+      wastage_id: wastageEntry.id,
+      txn_id: khataEntry?.txn_id,
+      amount_inr:
+        disposition === "clearance_discount"
+          ? recoveredAmountInr
+          : estimatedCostLossInr,
+      movement_ids: [movement.id],
+    });
+
+    await writeLocalDatabase(db);
+    return {
+      wastageEntry,
+      khataEntry,
+      newQtyInStock: matchedBaked.qty_in_stock,
       state: db,
     };
   });

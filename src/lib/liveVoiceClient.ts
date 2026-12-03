@@ -555,6 +555,21 @@ export class LiveVoiceClient {
               ...(rawArgs.notes ? { notes: String(rawArgs.notes) } : {}),
             };
             break;
+          case "recordDayEndCloseout":
+            toolName = "recordDayEndCloseout";
+            toolArgs = {
+              itemName: rawArgs.itemName ?? rawArgs.item_name ?? "",
+              quantity: Number(rawArgs.quantity ?? rawArgs.qty ?? 0),
+              disposition:
+                rawArgs.disposition === "clearance_discount"
+                  ? "clearance_discount"
+                  : "wastage_spoiled",
+              ...(rawArgs.discountedUnitPrice !== undefined
+                ? { discountedUnitPrice: Number(rawArgs.discountedUnitPrice) }
+                : {}),
+              ...(rawArgs.notes ? { notes: String(rawArgs.notes) } : {}),
+            };
+            break;
           default:
             toolName = call.name || "";
             toolArgs = rawArgs;
