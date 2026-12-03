@@ -60,6 +60,11 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       "READ-ONLY owner executive pulse returning Today's Gross Sales (counter + credit sales), Cash Collected Today, Today's Outflows/Spend, Net Daily Cashflow, Estimated Gross Margin (₹ and %), and Working Capital Snapshot (To Receive, To Pay Suppliers, Unpaid Bills, Net Position) from Cloud Firestore.",
   },
   {
+    name: "getGstAndAccountantSummary",
+    description:
+      "READ-ONLY GST & Accountant summary returning taxable vs 0% exempt outward sales under HSN 1905, CGST 2.5% + SGST 2.5% tax split, closing inventory valuation, and opening the one-click Accountant CSV Export modal in the UI.",
+  },
+  {
     name: "check_stock_and_credit",
     description:
       "Validates a new retailer B2B credit order before committing: checks baked product quantity, >15-day overdue rules, and credit limit. Always call before commit_credit_sale.",
@@ -285,7 +290,7 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, deliver the Owner Daily Profit & Cashflow Pulse, capture overnight orders for tomorrow morning, deliver the morning briefing, and prepare one-tap WhatsApp Khata payment reminders at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getDailyProfitAndCashflowPulse, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, and prepareWhatsAppNudge.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, and prepare one-tap WhatsApp Khata payment reminders at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
@@ -311,6 +316,7 @@ export function buildBakerySystemInstruction(
     `   - Specific retailer or supplier balance -> call checkPartyBalance(partyName).`,
     `   - Total pending receivables, supplier payables, or due bills overview -> call getFinancialOverview() (or log_or_check_utility_bill(bill_name="", action="check") for bill details).`,
     `   - Daily profit, margin, cashflow, or owner pulse (e.g. "How much profit did we make today?", "Give me today's cashflow pulse", "ಇವತ್ತಿನ ಲಾಭ ಮತ್ತು ಕ್ಯಾಶ್‌ಫ್ಲೋ ಹೇಗಿದೆ?") -> ALWAYS call getDailyProfitAndCashflowPulse() immediately and deliver a crisp spoken financial summary in the user's exact spoken language.`,
+    `   - GST tax summary or accountant CSV export (e.g. "Give me our GST tax summary", "Open accountant CSV export", "CA export ready maadi") -> call getGstAndAccountantSummary() immediately, speak the exact taxable sales, CGST/SGST split, and closing inventory value, and confirm the Export modal is open.`,
     `   - Morning briefing (e.g. "Give me my morning briefing", "ಬೆಳಗಿನ ಬ್ರೀಫಿಂಗ್ ಕೊಡಿ", "What overnight orders are pending?") -> call getMorningBriefing() immediately and summarize total baked items to prepare and total order value aloud.`,
     `2. Overnight Pre-Orders vs. Immediate Same-Day Credit Sales (CRITICAL DISTINCTION):`,
     `   - OVERNIGHT / TOMORROW MORNING ORDERS (e.g. "tomorrow morning", "overnight order", "for morning", "ನಾಳೆ ಬೆಳಿಗ್ಗೆ", "kal subah", "raat ka order"): call captureOvernightOrder({ retailerName, items }) directly so it queues as 'pending_morning' WITHOUT deducting today's stock or posting to Khata yet, and confirm back aloud in the speaker's language.`,

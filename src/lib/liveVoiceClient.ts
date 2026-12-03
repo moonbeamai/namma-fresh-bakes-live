@@ -510,6 +510,10 @@ export class LiveVoiceClient {
             toolName = "getDailyProfitAndCashflowPulse";
             toolArgs = {};
             break;
+          case "getGstAndAccountantSummary":
+            toolName = "getGstAndAccountantSummary";
+            toolArgs = {};
+            break;
           case "captureOvernightOrder":
             toolName = "captureOvernightOrder";
             toolArgs = {

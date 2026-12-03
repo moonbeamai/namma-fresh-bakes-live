@@ -13,13 +13,19 @@ import {
   type DailyProfitAndCashflowPulse,
   type DailyWorkingCapitalSnapshot,
 } from "@/lib/dailyPulse";
+import {
+  computeGstAndAccountantSummary,
+  type GstAndAccountantSummary,
+} from "@/lib/accountingExport";
 
 export {
   buildWhatsAppKhataNudge,
   computeDailyProfitAndCashflowPulse,
+  computeGstAndAccountantSummary,
   type BuildWhatsAppKhataNudgeInput,
   type DailyProfitAndCashflowPulse,
   type DailyWorkingCapitalSnapshot,
+  type GstAndAccountantSummary,
   type NudgeLanguage,
   type WhatsAppKhataNudgeResult,
 };
@@ -3836,6 +3842,19 @@ export async function getDailyProfitAndCashflowPulse() {
   const pulse = computeDailyProfitAndCashflowPulse(state);
   return {
     ...pulse,
+    state,
+  };
+}
+
+// ============================================================================
+// One-Click GST & Accountant CSV Summary
+// ============================================================================
+
+export async function getGstAndAccountantSummary() {
+  const state = await getBakeryState();
+  const summary = computeGstAndAccountantSummary(state);
+  return {
+    ...summary,
     state,
   };
 }

@@ -20,6 +20,7 @@ import {
   ScanLine,
   MessageCircle,
   Activity,
+  FileSpreadsheet,
 } from "lucide-react";
 import { computeDailyProfitAndCashflowPulse } from "@/lib/dailyPulse";
 import type {
@@ -51,6 +52,7 @@ interface RegistersColumnProps {
   onOpenScanner: (defaultDocType?: ScannedBillDocType) => void;
   onOpenWhatsAppNudge: (retailer: Retailer) => void;
   onOpenDailyPulse: () => void;
+  onOpenExport: () => void;
   isBusy: boolean;
 }
 
@@ -77,6 +79,7 @@ export function RegistersColumn({
   onOpenScanner,
   onOpenWhatsAppNudge,
   onOpenDailyPulse,
+  onOpenExport,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -599,13 +602,23 @@ export function RegistersColumn({
                           ({pulse.todaysTxnCount} today)
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={onOpenDailyPulse}
-                        className="rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-2.5 py-0.5 text-[10px] font-semibold text-[#1A73E8] hover:bg-[#E8F0FE] cursor-pointer"
-                      >
-                        Full Pulse
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onOpenDailyPulse}
+                          className="rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-2.5 py-0.5 text-[10px] font-semibold text-[#1A73E8] hover:bg-[#E8F0FE] cursor-pointer"
+                        >
+                          Full Pulse
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onOpenExport}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-0.5 text-[10px] font-semibold text-[#202124] hover:bg-[#F1F3F4] cursor-pointer"
+                        >
+                          <FileSpreadsheet className="h-3 w-3 text-[#1A73E8]" />
+                          Export CSV / GST
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 text-[10px]">
                       <div>

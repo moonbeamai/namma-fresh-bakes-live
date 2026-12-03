@@ -7,6 +7,7 @@ import {
   dispatchOvernightOrders,
   getBakeryState,
   getDailyProfitAndCashflowPulse,
+  getGstAndAccountantSummary,
   getInventoryStatus,
   getMorningBriefing,
   getPartyBalance,
@@ -248,6 +249,13 @@ export async function POST(request: Request) {
 
       case "getDailyProfitAndCashflowPulse": {
         const outcome = await getDailyProfitAndCashflowPulse();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getGstAndAccountantSummary": {
+        const outcome = await getGstAndAccountantSummary();
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });

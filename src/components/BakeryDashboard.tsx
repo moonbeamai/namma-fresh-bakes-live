@@ -19,6 +19,7 @@ import {
   type WhatsAppNudgeModalTarget,
 } from "@/components/WhatsAppNudgeModal";
 import { DailyPulseModal } from "@/components/DailyPulseModal";
+import { ExportAccountantModal } from "@/components/ExportAccountantModal";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
   LiveVoiceClient,
@@ -99,6 +100,7 @@ export function BakeryDashboard() {
   const [nudgeTarget, setNudgeTarget] =
     useState<WhatsAppNudgeModalTarget | null>(null);
   const [dailyPulseOpen, setDailyPulseOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [activeModel, setActiveModel] = useState<string>(
     process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL?.trim() || "gemini-3.8-live"
@@ -374,6 +376,21 @@ export function BakeryDashboard() {
           )} · Est. Margin: ₹${margin.toLocaleString("en-IN")} (${marginPct}%).`;
           setActiveTab("khata");
           setDailyPulseOpen(true);
+        } else if (toolName === "getGstAndAccountantSummary" && res.ok) {
+          const taxable = Number(result.taxableOutwardSalesInr ?? 0);
+          const exempt = Number(result.exemptOutwardSalesInr ?? 0);
+          const gst = Number(result.totalGstTaxInr ?? 0);
+          const stockVal = Number(result.closingInventoryValuationInr ?? 0);
+          title = "GST & Accountant CSV Summary Ready";
+          summary = `Taxable Sales (5%): ₹${taxable.toLocaleString(
+            "en-IN"
+          )} · Exempt (0%): ₹${exempt.toLocaleString(
+            "en-IN"
+          )} · Total GST: ₹${gst.toLocaleString(
+            "en-IN"
+          )} · Stock Value: ₹${stockVal.toLocaleString("en-IN")}.`;
+          setActiveTab("khata");
+          setExportModalOpen(true);
         } else if (toolName === "captureOvernightOrder" && res.ok) {
           const order = result.order as OvernightOrder | undefined;
           title = `Overnight Order Queued · ${order?.retailerName ?? ""}`;
@@ -1569,6 +1586,7 @@ export function BakeryDashboard() {
         onResetDemo={handleResetDemo}
         onOpenScanner={() => handleOpenScanner("supplier_challan")}
         onOpenDailyPulse={() => setDailyPulseOpen(true)}
+        onOpenExport={() => setExportModalOpen(true)}
         isResetting={isResetting}
         pendingApprovalCount={pendingApprovalCount}
       />
@@ -1642,6 +1660,7 @@ export function BakeryDashboard() {
               onOpenScanner={handleOpenScanner}
               onOpenWhatsAppNudge={handleOpenWhatsAppNudge}
               onOpenDailyPulse={() => setDailyPulseOpen(true)}
+              onOpenExport={() => setExportModalOpen(true)}
               isBusy={isBusy}
             />
           </div>
@@ -1683,6 +1702,13 @@ export function BakeryDashboard() {
               `Please summarize and read aloud today's Daily Profit & Cashflow Pulse cleanly based on these live numbers: ${spokenSummaryEn}`
             ) ?? false
           }
+        />
+      )}
+
+      {exportModalOpen && (
+        <ExportAccountantModal
+          db={db}
+          onClose={() => setExportModalOpen(false)}
         />
       )}
 
