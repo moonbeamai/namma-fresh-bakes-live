@@ -1,12 +1,13 @@
 "use client";
 
-import { RotateCcw, Store, ShieldCheck, Headset } from "lucide-react";
+import { RotateCcw, Store, ShieldCheck, Headset, ScanLine } from "lucide-react";
 import type { UserRole } from "@/types/bakery";
 
 interface TopHeaderProps {
   role: UserRole;
   onRoleChange: (role: UserRole) => void;
   onResetDemo: () => void;
+  onOpenScanner: () => void;
   isResetting: boolean;
   pendingApprovalCount: number;
 }
@@ -15,6 +16,7 @@ export function TopHeader({
   role,
   onRoleChange,
   onResetDemo,
+  onOpenScanner,
   isResetting,
   pendingApprovalCount,
 }: TopHeaderProps) {
@@ -87,6 +89,15 @@ export function TopHeader({
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenScanner}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-3.5 py-1.5 text-xs font-semibold text-[#1A73E8] transition-colors hover:bg-[#D2E3FC]/70 cursor-pointer"
+          >
+            <ScanLine className="h-3.5 w-3.5" />
+            Scan Bill / Slip
+          </button>
 
           <button
             type="button"

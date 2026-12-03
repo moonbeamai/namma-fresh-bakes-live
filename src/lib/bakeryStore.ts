@@ -48,7 +48,8 @@ export type KhataCategory =
   | "counter_collection"
   | "supplier_payment"
   | "retailer_credit_sale"
-  | "utility_payment";
+  | "utility_payment"
+  | "expense_slip";
 export type KhataPaymentMode = "Cash" | "UPI" | "Credit";
 export type KhataStatus = "committed" | "undone";
 
@@ -108,6 +109,40 @@ export interface OvernightOrder {
   createdAt: string;
 }
 
+export type ScannedBillDocType =
+  | "supplier_challan"
+  | "utility_bill"
+  | "expense_slip";
+
+export type ScannedItemInventoryCategory =
+  | "raw_material"
+  | "baked_product"
+  | "non_inventory";
+
+export interface ScannedBillLineItem {
+  name: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  lineTotal: number;
+  inventoryCategory: ScannedItemInventoryCategory;
+}
+
+export interface ScannedBillExtraction {
+  documentType: ScannedBillDocType;
+  partyOrBillerName: string;
+  billDate: string;
+  items: ScannedBillLineItem[];
+  totalAmountInr: number;
+  confidenceNotes: string;
+}
+
+export interface ScannedRawDelta {
+  item_id: string;
+  qty_added: number;
+  created_new: boolean;
+}
+
 export interface UndoRecord {
   undo_id: string;
   kind:
@@ -117,7 +152,10 @@ export interface UndoRecord {
     | "supplier_payment"
     | "b2b_payment"
     | "counter_collection"
-    | "utility_payment";
+    | "utility_payment"
+    | "scanned_supplier_challan"
+    | "scanned_utility_bill"
+    | "scanned_expense_slip";
   summary: string;
   txn_id?: string;
   item_id?: string;
@@ -128,6 +166,10 @@ export interface UndoRecord {
   amount_inr?: number;
   prev_oldest_unpaid_date?: string;
   prev_bill_status?: UtilityBillStatus;
+  prev_bill_amount_inr?: number;
+  scanned_raw_deltas?: ScannedRawDelta[];
+  supplier_created_new?: boolean;
+  bill_created_new?: boolean;
 }
 
 export interface BakeryDatabase {
@@ -2125,17 +2167,29 @@ export async function undoLastAction() {
           const billRef = record.bill_id
             ? fsDb.collection(COLLECTIONS.utility_bills).doc(record.bill_id)
             : null;
+          const scannedRawDeltas = record.scanned_raw_deltas ?? [];
+          const scannedRawRefs = scannedRawDeltas.map((d) =>
+            fsDb.collection(COLLECTIONS.raw_materials).doc(d.item_id)
+          );
 
           // All Firestore transaction reads must precede writes
-          const [khataSnap, buyerSnap, bakedSnap, rawSnap, supSnap, billSnap] =
-            await Promise.all([
-              khataRef ? tx.get(khataRef) : Promise.resolve(null),
-              buyerRef ? tx.get(buyerRef) : Promise.resolve(null),
-              bakedRef ? tx.get(bakedRef) : Promise.resolve(null),
-              rawRef ? tx.get(rawRef) : Promise.resolve(null),
-              supRef ? tx.get(supRef) : Promise.resolve(null),
-              billRef ? tx.get(billRef) : Promise.resolve(null),
-            ]);
+          const [
+            khataSnap,
+            buyerSnap,
+            bakedSnap,
+            rawSnap,
+            supSnap,
+            billSnap,
+            ...scannedRawSnaps
+          ] = await Promise.all([
+            khataRef ? tx.get(khataRef) : Promise.resolve(null),
+            buyerRef ? tx.get(buyerRef) : Promise.resolve(null),
+            bakedRef ? tx.get(bakedRef) : Promise.resolve(null),
+            rawRef ? tx.get(rawRef) : Promise.resolve(null),
+            supRef ? tx.get(supRef) : Promise.resolve(null),
+            billRef ? tx.get(billRef) : Promise.resolve(null),
+            ...scannedRawRefs.map((ref) => tx.get(ref)),
+          ]);
 
           if (khataRef && khataSnap?.exists) {
             const kData = khataSnap.data() as KhataEntry;
@@ -2214,6 +2268,56 @@ export async function undoLastAction() {
               }
               break;
             }
+            case "scanned_supplier_challan": {
+              for (let idx = 0; idx < scannedRawDeltas.length; idx += 1) {
+                const delta = scannedRawDeltas[idx];
+                const snap = scannedRawSnaps[idx];
+                const ref = scannedRawRefs[idx];
+                if (snap?.exists) {
+                  const r = snap.data() as RawMaterialItem;
+                  if (delta.created_new && r.qty_in_stock <= delta.qty_added) {
+                    tx.delete(ref);
+                  } else {
+                    tx.update(ref, {
+                      qty_in_stock: Math.max(0, r.qty_in_stock - delta.qty_added),
+                    });
+                  }
+                }
+              }
+              if (supRef && supSnap?.exists && record.amount_inr) {
+                const s = supSnap.data() as Supplier;
+                if (
+                  record.supplier_created_new &&
+                  s.pending_payable_inr <= record.amount_inr
+                ) {
+                  tx.delete(supRef);
+                } else {
+                  tx.update(supRef, {
+                    pending_payable_inr: Math.max(
+                      0,
+                      s.pending_payable_inr - record.amount_inr
+                    ),
+                  });
+                }
+              }
+              break;
+            }
+            case "scanned_utility_bill": {
+              if (billRef && billSnap?.exists) {
+                if (record.bill_created_new) {
+                  tx.delete(billRef);
+                } else {
+                  tx.update(billRef, {
+                    status: record.prev_bill_status ?? "due",
+                    ...(record.prev_bill_amount_inr !== undefined
+                      ? { amount_inr: record.prev_bill_amount_inr }
+                      : {}),
+                  });
+                }
+              }
+              break;
+            }
+            case "scanned_expense_slip":
             case "counter_collection": {
               break;
             }
@@ -2286,6 +2390,8 @@ export async function undoLastAction() {
           kind:
             committed.category === "retailer_payment"
               ? "b2b_payment"
+              : committed.category === "expense_slip"
+              ? "scanned_expense_slip"
               : committed.category,
           summary: `Reversed ${committed.party_name} (${committed.description})`,
           txn_id: committed.txn_id,
@@ -2380,6 +2486,68 @@ export async function undoLastAction() {
           }
           break;
         }
+        case "scanned_supplier_challan": {
+          for (const delta of record.scanned_raw_deltas ?? []) {
+            const idx = db.raw_materials.findIndex(
+              (i) => i.item_id === delta.item_id
+            );
+            if (idx !== -1) {
+              const rawItem = db.raw_materials[idx];
+              if (
+                delta.created_new &&
+                rawItem.qty_in_stock <= delta.qty_added
+              ) {
+                db.raw_materials.splice(idx, 1);
+              } else {
+                rawItem.qty_in_stock = Math.max(
+                  0,
+                  rawItem.qty_in_stock - delta.qty_added
+                );
+              }
+            }
+          }
+          if (record.supplier_id && record.amount_inr) {
+            const supIdx = db.suppliers.findIndex(
+              (s) => s.supplier_id === record.supplier_id
+            );
+            if (supIdx !== -1) {
+              const sup = db.suppliers[supIdx];
+              if (
+                record.supplier_created_new &&
+                sup.pending_payable_inr <= record.amount_inr
+              ) {
+                db.suppliers.splice(supIdx, 1);
+              } else {
+                sup.pending_payable_inr = Math.max(
+                  0,
+                  sup.pending_payable_inr - record.amount_inr
+                );
+              }
+            }
+          }
+          break;
+        }
+        case "scanned_utility_bill": {
+          if (record.bill_id) {
+            const billIdx = db.utility_bills.findIndex(
+              (b) => b.bill_id === record.bill_id
+            );
+            if (billIdx !== -1) {
+              if (record.bill_created_new) {
+                db.utility_bills.splice(billIdx, 1);
+              } else {
+                db.utility_bills[billIdx].status =
+                  record.prev_bill_status ?? "due";
+                if (record.prev_bill_amount_inr !== undefined) {
+                  db.utility_bills[billIdx].amount_inr =
+                    record.prev_bill_amount_inr;
+                }
+              }
+            }
+          }
+          break;
+        }
+        case "scanned_expense_slip":
         case "counter_collection": {
           break;
         }
@@ -2432,6 +2600,8 @@ export async function undoLastAction() {
         kind:
           committed.category === "retailer_payment"
             ? "b2b_payment"
+            : committed.category === "expense_slip"
+            ? "scanned_expense_slip"
             : committed.category,
         summary: `Reversed ${committed.party_name} (${committed.description})`,
         txn_id: committed.txn_id,
@@ -2838,6 +3008,640 @@ export async function dispatchOvernightOrders() {
       totalPieces,
       totalAmountInr,
       dispatchedOrders,
+      state: db,
+    };
+  });
+}
+
+// ============================================================================
+// Multimodal Bill & Slip Scanner Commit
+// ============================================================================
+
+export interface CommitScannedBillInput {
+  documentType: ScannedBillDocType;
+  partyOrBillerName: string;
+  billDate?: string;
+  items: ScannedBillLineItem[];
+  totalAmountInr: number;
+  markAsPaid?: boolean;
+  paymentMode?: KhataPaymentMode;
+  confidenceNotes?: string;
+}
+
+function normalizeRawMaterialUnit(rawUnit: string): RawMaterialUnit {
+  const u = normalizeText(rawUnit);
+  if (u.includes("bag") || u.includes("sack") || u.includes("bor")) return "bag";
+  if (
+    u.includes("tin") ||
+    u.includes("can") ||
+    u.includes("jar") ||
+    u.includes("ltr") ||
+    u === "l"
+  ) {
+    return "tin";
+  }
+  return "kg";
+}
+
+function normalizeBillDateIso(rawDate?: string): string {
+  const trimmed = rawDate?.trim() ?? "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (trimmed) {
+    const parsed = Date.parse(trimmed);
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString().slice(0, 10);
+    }
+  }
+  return daysFromToday(7).slice(0, 10);
+}
+
+export async function commitScannedBill(input: CommitScannedBillInput) {
+  return withLock(async () => {
+    const partyName = input.partyOrBillerName?.trim();
+    if (!partyName) {
+      throw new Error("Party or biller name is required before posting.");
+    }
+
+    const validItems = (input.items ?? []).filter(
+      (item) =>
+        item &&
+        typeof item.name === "string" &&
+        item.name.trim() !== "" &&
+        Number.isFinite(item.quantity) &&
+        item.quantity > 0
+    );
+
+    const computedItemsTotal = Math.round(
+      validItems.reduce(
+        (sum, item) =>
+          sum +
+          (Number.isFinite(item.lineTotal) && item.lineTotal > 0
+            ? item.lineTotal
+            : item.quantity * (item.unitPrice || 0)),
+        0
+      )
+    );
+
+    const finalTotalInr = Math.round(
+      Number.isFinite(input.totalAmountInr) && input.totalAmountInr > 0
+        ? input.totalAmountInr
+        : computedItemsTotal
+    );
+
+    if (finalTotalInr <= 0) {
+      throw new Error("Total bill amount must be greater than ₹0.");
+    }
+
+    const nowIso = new Date().toISOString();
+    const billDateIso = normalizeBillDateIso(input.billDate);
+    const fsDb = getFirestoreClient();
+
+    if (input.documentType === "supplier_challan") {
+      const restockItems = validItems.filter(
+        (item) => item.inventoryCategory !== "non_inventory"
+      );
+      const itemSummary =
+        validItems
+          .map((i) => `${i.quantity} ${i.unit || "unit"} ${i.name.trim()}`)
+          .join(", ") || `${partyName} challan`;
+      const paymentMode: KhataPaymentMode = input.paymentMode ?? "Credit";
+
+      if (fsDb) {
+        let updatedSupplier!: Supplier;
+        let supplierCreatedNew = false;
+        let khataEntry!: KhataEntry;
+        let updatedRawItems: RawMaterialItem[] = [];
+        let createdRawCount = 0;
+
+        await fsDb.runTransaction(async (tx) => {
+          const [rawSnap, supSnap, undoSnap] = await Promise.all([
+            tx.get(fsDb.collection(COLLECTIONS.raw_materials)),
+            tx.get(fsDb.collection(COLLECTIONS.suppliers)),
+            tx.get(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID)),
+          ]);
+
+          const rawMaterials = rawSnap.docs.map(
+            (d) => d.data() as RawMaterialItem
+          );
+          const suppliers = supSnap.docs.map((d) => d.data() as Supplier);
+          const existingUndo =
+            (undoSnap.data() as { records?: UndoRecord[] } | undefined)
+              ?.records ?? [];
+
+          const deltaMap = new Map<
+            string,
+            {
+              item: RawMaterialItem;
+              qtyAdded: number;
+              createdNew: boolean;
+            }
+          >();
+
+          for (let idx = 0; idx < restockItems.length; idx += 1) {
+            const line = restockItems[idx];
+            const cleanName = line.name.trim();
+            const matchedExisting = findByName(rawMaterials, cleanName);
+
+            if (matchedExisting) {
+              const prevEntry = deltaMap.get(matchedExisting.item_id);
+              if (prevEntry) {
+                prevEntry.qtyAdded += line.quantity;
+                prevEntry.item = {
+                  ...prevEntry.item,
+                  qty_in_stock: prevEntry.item.qty_in_stock + line.quantity,
+                };
+              } else {
+                deltaMap.set(matchedExisting.item_id, {
+                  item: {
+                    ...matchedExisting,
+                    qty_in_stock: matchedExisting.qty_in_stock + line.quantity,
+                  },
+                  qtyAdded: line.quantity,
+                  createdNew: false,
+                });
+              }
+            } else {
+              const slug = normalizeText(cleanName)
+                .replace(/\s+/g, "_")
+                .slice(0, 24);
+              const newId = `raw_${slug || "item"}_${Date.now().toString(36)}_${idx}`;
+              const unitCost = Math.round(
+                line.unitPrice > 0
+                  ? line.unitPrice
+                  : line.lineTotal > 0
+                  ? line.lineTotal / Math.max(1, line.quantity)
+                  : 0
+              );
+              const newRaw: RawMaterialItem = {
+                item_id: newId,
+                name: cleanName,
+                unit: normalizeRawMaterialUnit(line.unit || "kg"),
+                qty_in_stock: line.quantity,
+                purchase_cost_inr: unitCost,
+                low_stock_threshold: Math.max(1, Math.round(line.quantity * 0.25)),
+                preferred_supplier: partyName,
+              };
+              rawMaterials.push(newRaw);
+              deltaMap.set(newId, {
+                item: newRaw,
+                qtyAdded: line.quantity,
+                createdNew: true,
+              });
+              createdRawCount += 1;
+            }
+          }
+
+          const matchedSupplier = findByName(suppliers, partyName);
+          if (matchedSupplier) {
+            updatedSupplier = {
+              ...matchedSupplier,
+              pending_payable_inr:
+                matchedSupplier.pending_payable_inr + finalTotalInr,
+            };
+            tx.update(
+              fsDb
+                .collection(COLLECTIONS.suppliers)
+                .doc(matchedSupplier.supplier_id),
+              {
+                pending_payable_inr: updatedSupplier.pending_payable_inr,
+              }
+            );
+          } else {
+            supplierCreatedNew = true;
+            const slug = normalizeText(partyName)
+              .replace(/\s+/g, "_")
+              .slice(0, 24);
+            const supplierId = `sup_${slug || "vendor"}_${Date.now().toString(36)}`;
+            updatedSupplier = {
+              supplier_id: supplierId,
+              name: partyName,
+              items_supplied:
+                validItems
+                  .map((i) => i.name.trim())
+                  .slice(0, 3)
+                  .join(" & ") || "Raw Materials",
+              phone: "On Invoice",
+              pending_payable_inr: finalTotalInr,
+            };
+            tx.set(
+              fsDb.collection(COLLECTIONS.suppliers).doc(supplierId),
+              { ...updatedSupplier }
+            );
+          }
+
+          for (const [, entry] of deltaMap.entries()) {
+            const ref = fsDb
+              .collection(COLLECTIONS.raw_materials)
+              .doc(entry.item.item_id);
+            if (entry.createdNew) {
+              tx.set(ref, { ...entry.item });
+            } else {
+              tx.update(ref, { qty_in_stock: entry.item.qty_in_stock });
+            }
+          }
+
+          updatedRawItems = Array.from(deltaMap.values()).map((d) => d.item);
+
+          khataEntry = {
+            txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            direction: "out",
+            category: "supplier_payment",
+            party_name: updatedSupplier.name,
+            description: `Scanned challan (${billDateIso}): ${itemSummary}`,
+            amount_inr: finalTotalInr,
+            payment_mode: paymentMode,
+            status: "committed",
+            created_at: nowIso,
+          };
+          tx.set(
+            fsDb.collection(COLLECTIONS.khata_entries).doc(khataEntry.txn_id),
+            { ...khataEntry }
+          );
+
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "scanned_supplier_challan",
+            summary: `Reversed scanned challan from ${updatedSupplier.name} (₹${finalTotalInr.toLocaleString("en-IN")})`,
+            txn_id: khataEntry.txn_id,
+            supplier_id: updatedSupplier.supplier_id,
+            supplier_created_new: supplierCreatedNew,
+            amount_inr: finalTotalInr,
+            scanned_raw_deltas: Array.from(deltaMap.values()).map((d) => ({
+              item_id: d.item.item_id,
+              qty_added: d.qtyAdded,
+              created_new: d.createdNew,
+            })),
+          };
+          tx.set(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID), {
+            records: [...existingUndo, undoRecord],
+          });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          documentType: input.documentType,
+          partyOrBillerName: updatedSupplier.name,
+          totalAmountInr: finalTotalInr,
+          restockedCount: updatedRawItems.length,
+          createdRawCount,
+          restockedItems: updatedRawItems,
+          supplier: updatedSupplier,
+          khataEntry,
+          state,
+        };
+      }
+
+      // Local JSON fallback for supplier_challan
+      const db = await ensureLocalDatabaseFile();
+      db.undo_stack = db.undo_stack ?? [];
+      const scannedDeltas: ScannedRawDelta[] = [];
+      const updatedRawItems: RawMaterialItem[] = [];
+      let createdRawCount = 0;
+
+      for (let idx = 0; idx < restockItems.length; idx += 1) {
+        const line = restockItems[idx];
+        const cleanName = line.name.trim();
+        const existingRaw = findByName(db.raw_materials, cleanName);
+        if (existingRaw) {
+          existingRaw.qty_in_stock += line.quantity;
+          updatedRawItems.push(existingRaw);
+          const prevDelta = scannedDeltas.find(
+            (d) => d.item_id === existingRaw.item_id
+          );
+          if (prevDelta) {
+            prevDelta.qty_added += line.quantity;
+          } else {
+            scannedDeltas.push({
+              item_id: existingRaw.item_id,
+              qty_added: line.quantity,
+              created_new: false,
+            });
+          }
+        } else {
+          const slug = normalizeText(cleanName)
+            .replace(/\s+/g, "_")
+            .slice(0, 24);
+          const newId = `raw_${slug || "item"}_${Date.now().toString(36)}_${idx}`;
+          const unitCost = Math.round(
+            line.unitPrice > 0
+              ? line.unitPrice
+              : line.lineTotal > 0
+              ? line.lineTotal / Math.max(1, line.quantity)
+              : 0
+          );
+          const newRaw: RawMaterialItem = {
+            item_id: newId,
+            name: cleanName,
+            unit: normalizeRawMaterialUnit(line.unit || "kg"),
+            qty_in_stock: line.quantity,
+            purchase_cost_inr: unitCost,
+            low_stock_threshold: Math.max(1, Math.round(line.quantity * 0.25)),
+            preferred_supplier: partyName,
+          };
+          db.raw_materials.push(newRaw);
+          updatedRawItems.push(newRaw);
+          scannedDeltas.push({
+            item_id: newId,
+            qty_added: line.quantity,
+            created_new: true,
+          });
+          createdRawCount += 1;
+        }
+      }
+
+      let supplier = findByName(db.suppliers, partyName);
+      let supplierCreatedNew = false;
+      if (supplier) {
+        supplier.pending_payable_inr += finalTotalInr;
+      } else {
+        supplierCreatedNew = true;
+        const slug = normalizeText(partyName)
+          .replace(/\s+/g, "_")
+          .slice(0, 24);
+        supplier = {
+          supplier_id: `sup_${slug || "vendor"}_${Date.now().toString(36)}`,
+          name: partyName,
+          items_supplied:
+            validItems
+              .map((i) => i.name.trim())
+              .slice(0, 3)
+              .join(" & ") || "Raw Materials",
+          phone: "On Invoice",
+          pending_payable_inr: finalTotalInr,
+        };
+        db.suppliers.push(supplier);
+      }
+
+      const khataEntry: KhataEntry = {
+        txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        direction: "out",
+        category: "supplier_payment",
+        party_name: supplier.name,
+        description: `Scanned challan (${billDateIso}): ${itemSummary}`,
+        amount_inr: finalTotalInr,
+        payment_mode: paymentMode,
+        status: "committed",
+        created_at: nowIso,
+      };
+      db.khata_entries.push(khataEntry);
+      db.undo_stack.push({
+        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "scanned_supplier_challan",
+        summary: `Reversed scanned challan from ${supplier.name} (₹${finalTotalInr.toLocaleString("en-IN")})`,
+        txn_id: khataEntry.txn_id,
+        supplier_id: supplier.supplier_id,
+        supplier_created_new: supplierCreatedNew,
+        amount_inr: finalTotalInr,
+        scanned_raw_deltas: scannedDeltas,
+      });
+
+      await writeLocalDatabase(db);
+      return {
+        documentType: input.documentType,
+        partyOrBillerName: supplier.name,
+        totalAmountInr: finalTotalInr,
+        restockedCount: updatedRawItems.length,
+        createdRawCount,
+        restockedItems: updatedRawItems,
+        supplier,
+        khataEntry,
+        state: db,
+      };
+    }
+
+    if (input.documentType === "utility_bill") {
+      const markAsPaid = Boolean(input.markAsPaid);
+      const nextStatus: UtilityBillStatus = markAsPaid ? "paid" : "due";
+      const paymentMode: KhataPaymentMode = input.paymentMode ?? "UPI";
+
+      if (fsDb) {
+        let savedBill!: UtilityBill;
+        let khataEntry: KhataEntry | null = null;
+
+        await fsDb.runTransaction(async (tx) => {
+          const [billSnap, undoSnap] = await Promise.all([
+            tx.get(fsDb.collection(COLLECTIONS.utility_bills)),
+            tx.get(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID)),
+          ]);
+
+          const bills = billSnap.docs.map((d) => d.data() as UtilityBill);
+          const existingUndo =
+            (undoSnap.data() as { records?: UndoRecord[] } | undefined)
+              ?.records ?? [];
+
+          const existingBill = findByName(bills, partyName);
+          let billCreatedNew = false;
+          let prevStatus: UtilityBillStatus | undefined;
+          let prevAmount: number | undefined;
+
+          if (existingBill) {
+            prevStatus = existingBill.status;
+            prevAmount = existingBill.amount_inr;
+            savedBill = {
+              ...existingBill,
+              amount_inr: finalTotalInr,
+              due_date: billDateIso,
+              status: nextStatus,
+            };
+            tx.update(
+              fsDb
+                .collection(COLLECTIONS.utility_bills)
+                .doc(existingBill.bill_id),
+              {
+                amount_inr: finalTotalInr,
+                due_date: billDateIso,
+                status: nextStatus,
+              }
+            );
+          } else {
+            billCreatedNew = true;
+            const slug = normalizeText(partyName)
+              .replace(/\s+/g, "_")
+              .slice(0, 24);
+            savedBill = {
+              bill_id: `bill_${slug || "utility"}_${Date.now().toString(36)}`,
+              name: partyName,
+              amount_inr: finalTotalInr,
+              due_date: billDateIso,
+              status: nextStatus,
+            };
+            tx.set(
+              fsDb.collection(COLLECTIONS.utility_bills).doc(savedBill.bill_id),
+              { ...savedBill }
+            );
+          }
+
+          if (markAsPaid) {
+            khataEntry = {
+              txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              direction: "out",
+              category: "utility_payment",
+              party_name: savedBill.name,
+              description: `Scanned utility bill paid (${billDateIso}) — ${savedBill.name}`,
+              amount_inr: finalTotalInr,
+              payment_mode: paymentMode,
+              status: "committed",
+              created_at: nowIso,
+            };
+            tx.set(
+              fsDb.collection(COLLECTIONS.khata_entries).doc(khataEntry.txn_id),
+              { ...khataEntry }
+            );
+          }
+
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "scanned_utility_bill",
+            summary: `Reversed scanned utility bill for ${savedBill.name} (₹${finalTotalInr.toLocaleString("en-IN")})`,
+            ...(khataEntry ? { txn_id: khataEntry.txn_id } : {}),
+            bill_id: savedBill.bill_id,
+            bill_created_new: billCreatedNew,
+            prev_bill_status: prevStatus,
+            prev_bill_amount_inr: prevAmount,
+            amount_inr: finalTotalInr,
+          };
+          tx.set(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID), {
+            records: [...existingUndo, undoRecord],
+          });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          documentType: input.documentType,
+          partyOrBillerName: savedBill.name,
+          totalAmountInr: finalTotalInr,
+          bill: savedBill,
+          khataEntry,
+          state,
+        };
+      }
+
+      // Local JSON fallback for utility_bill
+      const db = await ensureLocalDatabaseFile();
+      db.undo_stack = db.undo_stack ?? [];
+      let bill = findByName(db.utility_bills, partyName);
+      let billCreatedNew = false;
+      let prevStatus: UtilityBillStatus | undefined;
+      let prevAmount: number | undefined;
+
+      if (bill) {
+        prevStatus = bill.status;
+        prevAmount = bill.amount_inr;
+        bill.amount_inr = finalTotalInr;
+        bill.due_date = billDateIso;
+        bill.status = nextStatus;
+      } else {
+        billCreatedNew = true;
+        const slug = normalizeText(partyName)
+          .replace(/\s+/g, "_")
+          .slice(0, 24);
+        bill = {
+          bill_id: `bill_${slug || "utility"}_${Date.now().toString(36)}`,
+          name: partyName,
+          amount_inr: finalTotalInr,
+          due_date: billDateIso,
+          status: nextStatus,
+        };
+        db.utility_bills.push(bill);
+      }
+
+      let khataEntry: KhataEntry | null = null;
+      if (markAsPaid) {
+        khataEntry = {
+          txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          direction: "out",
+          category: "utility_payment",
+          party_name: bill.name,
+          description: `Scanned utility bill paid (${billDateIso}) — ${bill.name}`,
+          amount_inr: finalTotalInr,
+          payment_mode: paymentMode,
+          status: "committed",
+          created_at: nowIso,
+        };
+        db.khata_entries.push(khataEntry);
+      }
+
+      db.undo_stack.push({
+        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "scanned_utility_bill",
+        summary: `Reversed scanned utility bill for ${bill.name} (₹${finalTotalInr.toLocaleString("en-IN")})`,
+        ...(khataEntry ? { txn_id: khataEntry.txn_id } : {}),
+        bill_id: bill.bill_id,
+        bill_created_new: billCreatedNew,
+        prev_bill_status: prevStatus,
+        prev_bill_amount_inr: prevAmount,
+        amount_inr: finalTotalInr,
+      });
+
+      await writeLocalDatabase(db);
+      return {
+        documentType: input.documentType,
+        partyOrBillerName: bill.name,
+        totalAmountInr: finalTotalInr,
+        bill,
+        khataEntry,
+        state: db,
+      };
+    }
+
+    // expense_slip -> Record outgoing Khata Expense
+    const itemDesc =
+      validItems
+        .map((i) => `${i.quantity} ${i.unit || "unit"} ${i.name.trim()}`)
+        .join(", ") || "Bakery expense slip";
+    const paymentMode: KhataPaymentMode = input.paymentMode ?? "Cash";
+    const khataEntry: KhataEntry = {
+      txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      direction: "out",
+      category: "expense_slip",
+      party_name: partyName,
+      description: `Scanned expense (${billDateIso}): ${itemDesc}`,
+      amount_inr: finalTotalInr,
+      payment_mode: paymentMode,
+      status: "committed",
+      created_at: nowIso,
+    };
+    const undoRecord: UndoRecord = {
+      undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "scanned_expense_slip",
+      summary: `Reversed expense slip for ${partyName} (₹${finalTotalInr.toLocaleString("en-IN")})`,
+      txn_id: khataEntry.txn_id,
+      amount_inr: finalTotalInr,
+    };
+
+    if (fsDb) {
+      await fsDb.runTransaction(async (tx) => {
+        const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+        const undoSnap = await tx.get(undoRef);
+        const existingUndo =
+          (undoSnap.data() as { records?: UndoRecord[] } | undefined)
+            ?.records ?? [];
+        tx.set(
+          fsDb.collection(COLLECTIONS.khata_entries).doc(khataEntry.txn_id),
+          { ...khataEntry }
+        );
+        tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+      });
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        documentType: input.documentType,
+        partyOrBillerName: partyName,
+        totalAmountInr: finalTotalInr,
+        khataEntry,
+        state,
+      };
+    }
+
+    const db = await ensureLocalDatabaseFile();
+    db.undo_stack = db.undo_stack ?? [];
+    db.khata_entries.push(khataEntry);
+    db.undo_stack.push(undoRecord);
+    await writeLocalDatabase(db);
+    return {
+      documentType: input.documentType,
+      partyOrBillerName: partyName,
+      totalAmountInr: finalTotalInr,
+      khataEntry,
       state: db,
     };
   });

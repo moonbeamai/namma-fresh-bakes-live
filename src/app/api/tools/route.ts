@@ -3,6 +3,7 @@ import {
   captureOvernightOrder,
   checkStockAndCredit,
   commitCreditSale,
+  commitScannedBill,
   dispatchOvernightOrders,
   getBakeryState,
   getInventoryStatus,
@@ -14,7 +15,11 @@ import {
   requestOwnerApproval,
   resolveApprovalRequest,
   undoLastAction,
+  type KhataPaymentMode,
   type OvernightOrderSource,
+  type ScannedBillDocType,
+  type ScannedBillLineItem,
+  type ScannedItemInventoryCategory,
   type StockOrPaymentActionType,
 } from "@/lib/bakeryStore";
 
@@ -103,6 +108,66 @@ export async function POST(request: Request) {
 
       case "dispatchOvernightOrders": {
         const outcome = await dispatchOvernightOrders();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "commitScannedBill": {
+        const rawDocType = str(args, "documentType");
+        const documentType: ScannedBillDocType =
+          rawDocType === "supplier_challan" ||
+          rawDocType === "utility_bill" ||
+          rawDocType === "expense_slip"
+            ? rawDocType
+            : "expense_slip";
+        const partyOrBillerName =
+          str(args, "partyOrBillerName") || str(args, "party_name");
+        const billDate = str(args, "billDate");
+        const rawItems = Array.isArray(args.items) ? args.items : [];
+        const items: ScannedBillLineItem[] = rawItems
+          .filter((entry): entry is Record<string, unknown> =>
+            Boolean(entry && typeof entry === "object")
+          )
+          .map((entry) => {
+            const cat = entry.inventoryCategory;
+            const inventoryCategory: ScannedItemInventoryCategory =
+              cat === "raw_material" ||
+              cat === "baked_product" ||
+              cat === "non_inventory"
+                ? cat
+                : "non_inventory";
+            const quantity = Number(entry.quantity ?? 0);
+            const unitPrice = Number(entry.unitPrice ?? 0);
+            const lineTotal = Number(entry.lineTotal ?? quantity * unitPrice);
+            return {
+              name: typeof entry.name === "string" ? entry.name : "",
+              quantity: Number.isFinite(quantity) ? quantity : 0,
+              unit: typeof entry.unit === "string" ? entry.unit : "unit",
+              unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
+              lineTotal: Number.isFinite(lineTotal) ? lineTotal : 0,
+              inventoryCategory,
+            };
+          });
+        const totalAmountInr = num(args, "totalAmountInr");
+        const markAsPaid = Boolean(args.markAsPaid);
+        const rawMode = str(args, "paymentMode");
+        const paymentMode: KhataPaymentMode | undefined =
+          rawMode === "Cash" || rawMode === "UPI" || rawMode === "Credit"
+            ? rawMode
+            : undefined;
+        const confidenceNotes = str(args, "confidenceNotes");
+
+        const outcome = await commitScannedBill({
+          documentType,
+          partyOrBillerName,
+          billDate,
+          items,
+          totalAmountInr,
+          markAsPaid,
+          paymentMode,
+          confidenceNotes,
+        });
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;
         return NextResponse.json({ ok: true, tool, latency_ms, result, state });

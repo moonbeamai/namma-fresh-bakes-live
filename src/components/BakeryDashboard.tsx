@@ -10,6 +10,10 @@ import {
 import { ActionFeedColumn } from "@/components/ActionFeedColumn";
 import { RegistersColumn } from "@/components/RegistersColumn";
 import { OvernightOrdersBar } from "@/components/OvernightOrdersBar";
+import {
+  BillScannerModal,
+  type BillCommitPayload,
+} from "@/components/BillScannerModal";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
   LiveVoiceClient,
@@ -26,6 +30,7 @@ import type {
   PendingReadback,
   PromptCardType,
   RegisterTab,
+  ScannedBillDocType,
   StorageBackend,
   UndoRecord,
   UserRole,
@@ -81,6 +86,9 @@ export function BakeryDashboard() {
 
   const [isBusy, setIsBusy] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerDefaultType, setScannerDefaultType] =
+    useState<ScannedBillDocType>("supplier_challan");
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [activeModel, setActiveModel] = useState<string>(
     process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL?.trim() || "gemini-3.8-live"
@@ -1355,6 +1363,106 @@ export function BakeryDashboard() {
     }
   };
 
+  const handleOpenScanner = (defaultType?: ScannedBillDocType) => {
+    setScannerDefaultType(defaultType ?? "supplier_challan");
+    setScannerOpen(true);
+  };
+
+  const handleCommitScannedBill = async (
+    payload: BillCommitPayload
+  ): Promise<boolean> => {
+    if (isBusy) return false;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "commitScannedBill",
+      title: `Posting Scanned Bill · ${payload.partyOrBillerName}`,
+      summary: `Writing ₹${payload.totalAmountInr.toLocaleString(
+        "en-IN"
+      )} to Cloud Firestore...`,
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        documentType: ScannedBillDocType;
+        partyOrBillerName: string;
+        totalAmountInr: number;
+        restockedCount?: number;
+        createdRawCount?: number;
+      }>("commitScannedBill", { ...payload });
+
+      if (res.ok && res.result) {
+        const {
+          documentType,
+          partyOrBillerName,
+          totalAmountInr,
+          restockedCount,
+          createdRawCount,
+        } = res.result;
+
+        let summary = `Posted ₹${totalAmountInr.toLocaleString(
+          "en-IN"
+        )} to Khata.`;
+        if (documentType === "supplier_challan") {
+          summary = `Restocked ${restockedCount ?? 0} raw material${
+            (restockedCount ?? 0) === 1 ? "" : "s"
+          }${
+            createdRawCount ? ` (${createdRawCount} new)` : ""
+          }, updated ${partyOrBillerName} payable, and logged ₹${totalAmountInr.toLocaleString(
+            "en-IN"
+          )} in Khata.`;
+          setActiveTab("inventory");
+          setInventorySubTab("raw");
+        } else if (documentType === "utility_bill") {
+          summary = `${
+            payload.markAsPaid ? "Paid & logged" : "Saved due"
+          } utility bill for ${partyOrBillerName} (₹${totalAmountInr.toLocaleString(
+            "en-IN"
+          )}).`;
+          setActiveTab("bills");
+        } else {
+          summary = `Recorded outgoing Khata expense for ${partyOrBillerName} (₹${totalAmountInr.toLocaleString(
+            "en-IN"
+          )} via ${payload.paymentMode}).`;
+          setActiveTab("khata");
+        }
+
+        upsertFeedItem({
+          id: feedId,
+          tool: "commitScannedBill",
+          title: `Scanned Bill Posted · ${partyOrBillerName}`,
+          summary,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            type: documentType,
+            amount: `₹${totalAmountInr.toLocaleString("en-IN")}`,
+          },
+        });
+        return true;
+      }
+
+      upsertFeedItem({
+        id: feedId,
+        tool: "commitScannedBill",
+        title: "Scanned Bill Post Failed",
+        summary: res.error ?? "Unable to commit scanned bill.",
+        status: "blocked",
+        latency_ms: res.latency_ms,
+        timestamp: formatTimeNow(),
+      });
+      return false;
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const pendingApprovalCount =
     db?.approval_queue.filter((r) => r.status === "pending").length ?? 0;
 
@@ -1368,6 +1476,7 @@ export function BakeryDashboard() {
         role={role}
         onRoleChange={setRole}
         onResetDemo={handleResetDemo}
+        onOpenScanner={() => handleOpenScanner("supplier_challan")}
         isResetting={isResetting}
         pendingApprovalCount={pendingApprovalCount}
       />
@@ -1438,11 +1547,25 @@ export function BakeryDashboard() {
               onInventorySubTabChange={setInventorySubTab}
               onResolveApproval={handleResolveApproval}
               onPayBill={handlePayBill}
+              onOpenScanner={handleOpenScanner}
               isBusy={isBusy}
             />
           </div>
         </div>
       </main>
+
+      {scannerOpen && (
+        <BillScannerModal
+          key={scannerDefaultType}
+          isOpen={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          db={db}
+          role={role}
+          isBusy={isBusy}
+          defaultDocType={scannerDefaultType}
+          onApproveAndPost={handleCommitScannedBill}
+        />
+      )}
 
       <BottomTelemetryBar
         latencyMs={latencyMs}

@@ -17,6 +17,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Tag,
+  ScanLine,
 } from "lucide-react";
 import type {
   ApprovalRequest,
@@ -25,6 +26,7 @@ import type {
   KhataEntry,
   KhataFilter,
   RegisterTab,
+  ScannedBillDocType,
   StorageBackend,
   UserRole,
 } from "@/types/bakery";
@@ -42,6 +44,7 @@ interface RegistersColumnProps {
     decision: "approved" | "rejected"
   ) => void;
   onPayBill: (billName: string) => void;
+  onOpenScanner: (defaultDocType?: ScannedBillDocType) => void;
   isBusy: boolean;
 }
 
@@ -65,6 +68,7 @@ export function RegistersColumn({
   onInventorySubTabChange,
   onResolveApproval,
   onPayBill,
+  onOpenScanner,
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
@@ -301,6 +305,19 @@ export function RegistersColumn({
 
               {inventorySubTab === "raw" ? (
                 <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] font-medium text-[#5F6368]">
+                      Raw stock &amp; supplier deliveries
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenScanner("supplier_challan")}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-0.5 text-[11px] font-medium text-[#1A73E8] hover:bg-[#D2E3FC]/70 cursor-pointer"
+                    >
+                      <ScanLine className="h-3 w-3" />
+                      Scan Challan
+                    </button>
+                  </div>
                   {db.raw_materials.map((item) => {
                     const needsReorder =
                       item.qty_in_stock <= item.low_stock_threshold;
@@ -397,14 +414,24 @@ export function RegistersColumn({
             </div>
           ) : activeTab === "suppliers" ? (
             <div className="flex flex-col gap-2.5">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#5F6368]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-[#5F6368]">
                 <span>Payables • Money to Give</span>
-                <span className="font-mono font-semibold text-[#D93025]">
-                  Total: ₹
-                  {db.suppliers
-                    .reduce((s, x) => s + x.pending_payable_inr, 0)
-                    .toLocaleString("en-IN")}
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenScanner("supplier_challan")}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-0.5 text-[11px] font-medium text-[#1A73E8] hover:bg-[#D2E3FC]/70 cursor-pointer"
+                  >
+                    <ScanLine className="h-3 w-3" />
+                    Scan Challan
+                  </button>
+                  <span className="font-mono font-semibold text-[#D93025]">
+                    Total: ₹
+                    {db.suppliers
+                      .reduce((s, x) => s + x.pending_payable_inr, 0)
+                      .toLocaleString("en-IN")}
+                  </span>
+                </div>
               </div>
 
               {db.suppliers.map((sup) => {
@@ -678,6 +705,17 @@ export function RegistersColumn({
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-[#5F6368]">
+                <span>BESCOM, BWSSB, Rent &amp; Utilities</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenScanner("utility_bill")}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-0.5 text-[11px] font-medium text-[#1A73E8] hover:bg-[#D2E3FC]/70 cursor-pointer"
+                >
+                  <ScanLine className="h-3 w-3" />
+                  Scan Utility Bill
+                </button>
+              </div>
               {db.utility_bills.map((bill) => {
                 const isDue = bill.status === "due";
                 return (
