@@ -3,7 +3,10 @@
 import { useState } from "react";
 import {
   AlertOctagon,
+  ArrowLeftRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   X,
   Package,
   Truck,
@@ -25,7 +28,10 @@ import {
   Clock,
   IndianRupee,
 } from "lucide-react";
-import { computeDailyProfitAndCashflowPulse } from "@/lib/dailyPulse";
+import {
+  computeDailyProfitAndCashflowPulse,
+  getIstDateKey,
+} from "@/lib/dailyPulse";
 import { computeAllCreditReminders } from "@/lib/creditReminders";
 import type {
   ApprovalRequest,
@@ -84,6 +90,18 @@ export function RegistersColumn({
   isBusy,
 }: RegistersColumnProps) {
   const [khataFilter, setKhataFilter] = useState<KhataFilter>("all");
+  const [movementsOpen, setMovementsOpen] = useState(true);
+  const [movementScope, setMovementScope] = useState<"today" | "all">("today");
+
+  const todayIst = db ? getIstDateKey(new Date()) : "";
+  const allStockMovements = db?.stock_movements ?? [];
+  const todayStockMovements = todayIst
+    ? allStockMovements.filter(
+        (m) => (m.dateIst || getIstDateKey(m.timestamp)) === todayIst
+      )
+    : [];
+  const displayedMovements =
+    movementScope === "today" ? todayStockMovements : allStockMovements;
 
   const pendingApprovals =
     db?.approval_queue.filter((req) => req.status === "pending") ?? [];
@@ -440,6 +458,128 @@ export function RegistersColumn({
                   })}
                 </div>
               )}
+
+              {/* Compact Collapsible Daily Stock Movement Register (IN / OUT) */}
+              <div className="mt-1 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setMovementsOpen((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 bg-[#F8F9FA] px-3 py-2 text-left hover:bg-[#F1F3F4]/70 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-[#1A73E8]" />
+                    <span className="truncate text-xs font-semibold text-[#202124]">
+                      Today&apos;s Stock Movements (IN / OUT)
+                    </span>
+                    <span className="shrink-0 rounded-full bg-[#E8F0FE] px-2 py-0.5 text-[10px] font-semibold text-[#1A73E8]">
+                      {todayStockMovements.length} Today
+                    </span>
+                  </div>
+                  {movementsOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#5F6368]" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#5F6368]" />
+                  )}
+                </button>
+
+                {movementsOpen && (
+                  <div className="flex flex-col gap-2 border-t border-[#E8EAED] p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex rounded-full border border-[#E8EAED] bg-[#F8F9FA] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setMovementScope("today")}
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                            movementScope === "today"
+                              ? "bg-[#FFFFFF] text-[#1A73E8] shadow-2xs"
+                              : "text-[#5F6368] hover:text-[#202124]"
+                          }`}
+                        >
+                          Today ({todayStockMovements.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMovementScope("all")}
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                            movementScope === "all"
+                              ? "bg-[#FFFFFF] text-[#1A73E8] shadow-2xs"
+                              : "text-[#5F6368] hover:text-[#202124]"
+                          }`}
+                        >
+                          All Dates ({allStockMovements.length})
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={onOpenExport}
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-[#1A73E8] hover:underline cursor-pointer"
+                      >
+                        <FileSpreadsheet className="h-3 w-3" />
+                        Export Register CSV
+                      </button>
+                    </div>
+
+                    {displayedMovements.length === 0 ? (
+                      <div className="rounded-lg bg-[#F8F9FA] px-3 py-3 text-center text-[11px] text-[#5F6368]">
+                        No stock movements logged for {movementScope === "today" ? "today yet" : "this bakery yet"}.
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-1.5">
+                        {displayedMovements.slice(0, 15).map((mov) => {
+                          const isIn = mov.direction === "IN";
+                          const movDate = mov.dateIst || getIstDateKey(mov.timestamp);
+                          const timeLabel = new Intl.DateTimeFormat("en-IN", {
+                            timeZone: "Asia/Kolkata",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            hour12: true,
+                          }).format(new Date(mov.timestamp));
+                          return (
+                            <div
+                              key={mov.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-[#E8EAED] bg-[#F8F9FA]/50 px-2.5 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] text-[#5F6368]">
+                                    {movDate === todayIst ? `Today ${timeLabel}` : movDate}
+                                  </span>
+                                  <span className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-1.5 py-0.5 text-[9px] font-medium text-[#5F6368]">
+                                    {mov.channel}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 truncate text-[11px] font-semibold text-[#202124]">
+                                  {mov.itemName}{" "}
+                                  <span className="font-normal text-[#5F6368]">
+                                    • {mov.partyName}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 flex-col items-end gap-0.5">
+                                <span
+                                  className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                                    isIn
+                                      ? "bg-[#E6F4EA] text-[#1E8E3E]"
+                                      : "bg-[#FCE8E6] text-[#C5221F]"
+                                  }`}
+                                >
+                                  {isIn ? "+" : "-"}
+                                  {mov.quantity} {mov.unit} ({mov.direction})
+                                </span>
+                                <span className="font-mono text-[10px] text-[#5F6368]">
+                                  ₹{mov.amountInr.toLocaleString("en-IN")}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           ) : activeTab === "suppliers" ? (
             <div className="flex flex-col gap-2.5">

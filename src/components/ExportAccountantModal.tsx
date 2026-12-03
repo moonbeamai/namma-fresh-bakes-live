@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import {
+  ArrowLeftRight,
   CheckCircle2,
   Download,
   FileSpreadsheet,
@@ -34,6 +35,7 @@ const EMPTY_DB: BakeryDatabase = {
   approval_queue: [],
   utility_bills: [],
   overnight_orders: [],
+  stock_movements: [],
 };
 
 function getFileIcon(id: GeneratedCsvFile["id"]) {
@@ -46,6 +48,8 @@ function getFileIcon(id: GeneratedCsvFile["id"]) {
       return Package;
     case "utility_bills":
       return Receipt;
+    case "stock_movements":
+      return ArrowLeftRight;
   }
 }
 
@@ -271,7 +275,7 @@ export function ExportAccountantModal({
               className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#1765CC] cursor-pointer"
             >
               <FolderDown className="h-3.5 w-3.5" />
-              Download All 4 Accountant CSVs
+              Download All {csvFiles.length} Accountant CSVs
             </button>
           </div>
         </div>

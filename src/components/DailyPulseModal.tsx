@@ -43,6 +43,7 @@ export function DailyPulseModal({
             approval_queue: [],
             utility_bills: [],
             overnight_orders: [],
+            stock_movements: [],
           }),
     [db]
   );

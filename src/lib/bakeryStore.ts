@@ -10,6 +10,7 @@ import {
 } from "@/lib/whatsappNudge";
 import {
   computeDailyProfitAndCashflowPulse,
+  getIstDateKey,
   type DailyProfitAndCashflowPulse,
   type DailyWorkingCapitalSnapshot,
 } from "@/lib/dailyPulse";
@@ -198,6 +199,30 @@ export interface ScannedRawDelta {
   created_new: boolean;
 }
 
+export type StockMovementCategory = "raw_material" | "baked_product";
+export type StockMovementDirection = "IN" | "OUT";
+export type StockMovementChannel =
+  | "Counter Sale"
+  | "Retailer Credit Dispatch"
+  | "Overnight Order Dispatch"
+  | "Supplier Restock"
+  | "Scanned Bill Restock"
+  | "Manual Adjustment";
+
+export interface StockMovement {
+  id: string;
+  dateIst: string;
+  timestamp: string;
+  category: StockMovementCategory;
+  direction: StockMovementDirection;
+  channel: StockMovementChannel;
+  partyName: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  amountInr: number;
+}
+
 export interface UndoRecord {
   undo_id: string;
   kind:
@@ -207,6 +232,7 @@ export interface UndoRecord {
     | "supplier_payment"
     | "b2b_payment"
     | "counter_collection"
+    | "counter_sale"
     | "utility_payment"
     | "scanned_supplier_challan"
     | "scanned_utility_bill"
@@ -226,6 +252,7 @@ export interface UndoRecord {
   scanned_raw_deltas?: ScannedRawDelta[];
   supplier_created_new?: boolean;
   bill_created_new?: boolean;
+  movement_ids?: string[];
 }
 
 export interface BakeryDatabase {
@@ -237,6 +264,7 @@ export interface BakeryDatabase {
   approval_queue: ApprovalRequest[];
   utility_bills: UtilityBill[];
   overnight_orders: OvernightOrder[];
+  stock_movements: StockMovement[];
   bakeryUpiId?: string;
   undo_stack?: UndoRecord[];
 }
@@ -252,6 +280,7 @@ const COLLECTIONS = {
   approval_queue: "approval_queue",
   utility_bills: "utility_bills",
   overnight_orders: "overnight_orders",
+  stock_movements: "stock_movements",
   meta: "_bakery_meta",
 } as const;
 
@@ -271,6 +300,36 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
     () => undefined
   );
   return next;
+}
+
+function createStockMovementRecord(input: {
+  id?: string;
+  timestamp?: string;
+  category: StockMovementCategory;
+  direction: StockMovementDirection;
+  channel: StockMovementChannel;
+  partyName: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  amountInr: number;
+}): StockMovement {
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  return {
+    id:
+      input.id ??
+      `mov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    dateIst: getIstDateKey(timestamp),
+    timestamp,
+    category: input.category,
+    direction: input.direction,
+    channel: input.channel,
+    partyName: input.partyName,
+    itemName: input.itemName,
+    quantity: input.quantity,
+    unit: input.unit,
+    amountInr: Math.max(0, Math.round(input.amountInr)),
+  };
 }
 
 function daysFromToday(offsetDays: number): string {
@@ -538,6 +597,68 @@ export function createSeedDatabase(): BakeryDatabase {
         createdAt: daysFromToday(-1),
       },
     ],
+    stock_movements: [
+      createStockMovementRecord({
+        id: "mov_seed_001",
+        timestamp: daysFromToday(-3),
+        category: "raw_material",
+        direction: "IN",
+        channel: "Supplier Restock",
+        partyName: "Sri Lakshmi Traders",
+        itemName: "Maida 50kg",
+        quantity: 5,
+        unit: "bag",
+        amountInr: 9250,
+      }),
+      createStockMovementRecord({
+        id: "mov_seed_002",
+        timestamp: daysFromToday(-2),
+        category: "baked_product",
+        direction: "OUT",
+        channel: "Retailer Credit Dispatch",
+        partyName: "Ramesh Cafe",
+        itemName: "Buns",
+        quantity: 80,
+        unit: "pcs",
+        amountInr: 1200,
+      }),
+      createStockMovementRecord({
+        id: "mov_seed_003",
+        timestamp: daysFromToday(-1),
+        category: "baked_product",
+        direction: "OUT",
+        channel: "Counter Sale",
+        partyName: "Walk-in Counter",
+        itemName: "Paneer Puff",
+        quantity: 60,
+        unit: "pcs",
+        amountInr: 1500,
+      }),
+      createStockMovementRecord({
+        id: "mov_seed_004",
+        timestamp: daysFromToday(0),
+        category: "raw_material",
+        direction: "IN",
+        channel: "Supplier Restock",
+        partyName: "KMF Nandini Depot",
+        itemName: "Nandini Ghee 15kg Tin",
+        quantity: 2,
+        unit: "tin",
+        amountInr: 18400,
+      }),
+      createStockMovementRecord({
+        id: "mov_seed_005",
+        timestamp: daysFromToday(0),
+        category: "baked_product",
+        direction: "OUT",
+        channel: "Counter Sale",
+        partyName: "Walk-in Counter",
+        itemName: "Buns",
+        quantity: 45,
+        unit: "pcs",
+        amountInr: 675,
+      }),
+    ],
     bakeryUpiId: DEFAULT_BAKERY_UPI_ID,
     undo_stack: [],
   };
@@ -568,6 +689,9 @@ async function ensureLocalDatabaseFile(): Promise<BakeryDatabase> {
     const raw = await fs.readFile(DB_PATH, "utf-8");
     const parsed: unknown = JSON.parse(raw);
     if (isValidDatabase(parsed)) {
+      if (!Array.isArray(parsed.stock_movements)) {
+        parsed.stock_movements = [];
+      }
       if (!Array.isArray(parsed.undo_stack)) {
         parsed.undo_stack = [];
       }
@@ -625,6 +749,7 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     appSnap,
     billSnap,
     overnightSnap,
+    movementsSnap,
   ] = await Promise.all([
     fsDb.collection(COLLECTIONS.raw_materials).get(),
     fsDb.collection(COLLECTIONS.baked_products).get(),
@@ -634,6 +759,7 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     fsDb.collection(COLLECTIONS.approval_queue).get(),
     fsDb.collection(COLLECTIONS.utility_bills).get(),
     fsDb.collection(COLLECTIONS.overnight_orders).get(),
+    fsDb.collection(COLLECTIONS.stock_movements).get(),
   ]);
 
   const ops: BatchOp[] = [];
@@ -707,6 +833,12 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     seed.overnight_orders,
     (o) => o.id
   );
+  queueCollectionReset(
+    movementsSnap,
+    COLLECTIONS.stock_movements,
+    seed.stock_movements,
+    (m) => m.id
+  );
 
   ops.push({
     type: "set",
@@ -766,6 +898,7 @@ async function readFirestoreDatabase(
     appSnap,
     billSnap,
     overnightSnap,
+    movementsSnap,
     undoDoc,
     settingsDoc,
   ] = await Promise.all([
@@ -777,6 +910,7 @@ async function readFirestoreDatabase(
     fsDb.collection(COLLECTIONS.approval_queue).get(),
     fsDb.collection(COLLECTIONS.utility_bills).get(),
     fsDb.collection(COLLECTIONS.overnight_orders).get(),
+    fsDb.collection(COLLECTIONS.stock_movements).get(),
     fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID).get(),
     fsDb.collection(COLLECTIONS.meta).doc(SETTINGS_META_DOC_ID).get(),
   ]);
@@ -835,6 +969,12 @@ async function readFirestoreDatabase(
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
+  const stock_movements = movementsSnap.docs
+    .map((d) => d.data() as StockMovement)
+    .sort(
+      (a, b) =>
+        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
   const undoData = undoDoc.data() as { records?: UndoRecord[] } | undefined;
   const undo_stack = Array.isArray(undoData?.records) ? undoData.records : [];
   const settingsData = settingsDoc.data() as { bakeryUpiId?: string } | undefined;
@@ -849,6 +989,7 @@ async function readFirestoreDatabase(
     approval_queue,
     utility_bills,
     overnight_orders,
+    stock_movements,
     bakeryUpiId,
     undo_stack,
   };
@@ -1291,7 +1432,13 @@ function applyCreditSaleMutation(
   itemName: string,
   qty: number,
   allowCreditOverride: boolean
-): { entry: KhataEntry; item: BakedProductItem; buyer: Retailer; undoRecord: UndoRecord } {
+): {
+  entry: KhataEntry;
+  item: BakedProductItem;
+  buyer: Retailer;
+  undoRecord: UndoRecord;
+  movement: StockMovement;
+} {
   const buyer = findByName(db.retailers, buyerName);
   if (!buyer) {
     throw new Error(`Retailer "${buyerName}" not found.`);
@@ -1343,6 +1490,20 @@ function applyCreditSaleMutation(
   };
   db.khata_entries.push(entry);
 
+  const movement = createStockMovementRecord({
+    timestamp: nowIso,
+    category: "baked_product",
+    direction: "OUT",
+    channel: "Retailer Credit Dispatch",
+    partyName: buyer.name,
+    itemName: item.name,
+    quantity: qty,
+    unit: item.unit,
+    amountInr,
+  });
+  db.stock_movements = db.stock_movements ?? [];
+  db.stock_movements.unshift(movement);
+
   const undoRecord: UndoRecord = {
     undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     kind: "retailer_credit_sale",
@@ -1354,12 +1515,13 @@ function applyCreditSaleMutation(
     amount_inr: amountInr,
     prev_oldest_unpaid_date: prevOldestDate,
     prev_credit_start_date: prevCreditStartDate,
+    movement_ids: [movement.id],
   };
 
   db.undo_stack = db.undo_stack ?? [];
   db.undo_stack.push(undoRecord);
 
-  return { entry, item, buyer, undoRecord };
+  return { entry, item, buyer, undoRecord, movement };
 }
 
 export async function commitCreditSale(
@@ -1374,7 +1536,7 @@ export async function commitCreditSale(
 
     if (fsDb) {
       const current = await readFirestoreDatabase(fsDb, true);
-      const { entry, item, buyer, undoRecord } = applyCreditSaleMutation(
+      const { entry, item, buyer, undoRecord, movement } = applyCreditSaleMutation(
         current,
         buyerName,
         itemName,
@@ -1432,6 +1594,9 @@ export async function commitCreditSale(
           qty_in_stock: freshItem.qty_in_stock - qty,
         });
         tx.set(khataRef, { ...entry });
+        tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
+          ...movement,
+        });
         tx.set(undoRef, { records: [...existingUndo, updatedUndo] });
       });
 
@@ -1532,7 +1697,7 @@ export async function resolveApprovalRequest(
         return { request: updatedReq, entry: null, state };
       }
 
-      const { entry, item, buyer, undoRecord } = applyCreditSaleMutation(
+      const { entry, item, buyer, undoRecord, movement } = applyCreditSaleMutation(
         current,
         req.buyer_name,
         req.item_name,
@@ -1591,6 +1756,9 @@ export async function resolveApprovalRequest(
           qty_in_stock: freshItem.qty_in_stock - req.qty,
         });
         tx.set(khataRef, { ...entry });
+        tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
+          ...movement,
+        });
         tx.set(undoRef, {
           records: [
             ...existingUndo,
@@ -1642,6 +1810,7 @@ export async function resolveApprovalRequest(
 export type StockOrPaymentActionType =
   | "supplier_stock_in"
   | "baked_batch_in"
+  | "counter_sale"
   | "supplier_payment"
   | "b2b_payment"
   | "counter_collection";
@@ -1681,6 +1850,17 @@ export async function logStockOrPayment(
       const supplier = findByName(db.suppliers, partyName || rawItem.preferred_supplier);
       const addedValueInr = Math.round(rawItem.purchase_cost_inr * qtyOrAmount);
       const nowIso = new Date().toISOString();
+      const movement = createStockMovementRecord({
+        timestamp: nowIso,
+        category: "raw_material",
+        direction: "IN",
+        channel: "Supplier Restock",
+        partyName: supplier?.name ?? (partyName || rawItem.preferred_supplier),
+        itemName: rawItem.name,
+        quantity: qtyOrAmount,
+        unit: rawItem.unit,
+        amountInr: addedValueInr,
+      });
       const undoRecord: UndoRecord = {
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "supplier_stock_in",
@@ -1690,6 +1870,7 @@ export async function logStockOrPayment(
         supplier_id: supplier?.supplier_id,
         amount_inr: addedValueInr,
         prev_credit_start_date: supplier?.creditStartDate ?? "",
+        movement_ids: [movement.id],
       };
 
       if (fsDb) {
@@ -1736,6 +1917,9 @@ export async function logStockOrPayment(
           }
 
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
+            ...movement,
+          });
           tx.set(undoRef, { records: [...existingUndo, finalUndoRecord] });
         });
 
@@ -1762,6 +1946,8 @@ export async function logStockOrPayment(
           supplier.creditPeriodDays ?? DEFAULT_CREDIT_PERIOD_DAYS;
         supplier.pending_payable_inr += addedValueInr;
       }
+      db.stock_movements = db.stock_movements ?? [];
+      db.stock_movements.unshift(movement);
       db.undo_stack.push(undoRecord);
       await writeLocalDatabase(db);
       return {
@@ -1782,12 +1968,24 @@ export async function logStockOrPayment(
       if (!bakedItem) {
         throw new Error(`Baked product "${itemOrMode}" not found.`);
       }
+      const batchValueInr = Math.round(bakedItem.selling_price_inr * qtyOrAmount);
+      const movement = createStockMovementRecord({
+        category: "baked_product",
+        direction: "IN",
+        channel: "Manual Adjustment",
+        partyName: partyName || "Bakery Kitchen",
+        itemName: bakedItem.name,
+        quantity: qtyOrAmount,
+        unit: bakedItem.unit,
+        amountInr: batchValueInr,
+      });
       const undoRecord: UndoRecord = {
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "baked_batch_in",
         summary: `Reversed fresh batch +${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
         item_id: bakedItem.item_id,
         qty: qtyOrAmount,
+        movement_ids: [movement.id],
       };
 
       if (fsDb) {
@@ -1803,6 +2001,9 @@ export async function logStockOrPayment(
           newQty = freshItem.qty_in_stock + qtyOrAmount;
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
           tx.update(itemRef, { qty_in_stock: newQty });
+          tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
+            ...movement,
+          });
           tx.set(undoRef, { records: [...existingUndo, undoRecord] });
         });
 
@@ -1819,6 +2020,8 @@ export async function logStockOrPayment(
       }
 
       bakedItem.qty_in_stock += qtyOrAmount;
+      db.stock_movements = db.stock_movements ?? [];
+      db.stock_movements.unshift(movement);
       db.undo_stack.push(undoRecord);
       await writeLocalDatabase(db);
       return {
@@ -1828,6 +2031,111 @@ export async function logStockOrPayment(
         qty: qtyOrAmount,
         unit: bakedItem.unit,
         new_qty_in_stock: bakedItem.qty_in_stock,
+        state: db,
+      };
+    }
+
+    if (actionType === "counter_sale") {
+      const bakedItem = findByName(db.baked_products, itemOrMode);
+      if (!bakedItem) {
+        throw new Error(`Baked product "${itemOrMode}" not found.`);
+      }
+      if (bakedItem.qty_in_stock < qtyOrAmount) {
+        throw new Error(
+          `Insufficient stock for ${bakedItem.name}: requested ${qtyOrAmount} ${bakedItem.unit}, available ${bakedItem.qty_in_stock} ${bakedItem.unit}.`
+        );
+      }
+
+      const resolvedParty = partyName?.trim() || "Walk-in Counter";
+      const amountInr = Math.round(bakedItem.selling_price_inr * qtyOrAmount);
+      const nowIso = new Date().toISOString();
+      const entry: KhataEntry = {
+        txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        direction: "in",
+        category: "counter_collection",
+        party_name: resolvedParty,
+        description: `${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name} counter sale`,
+        amount_inr: amountInr,
+        payment_mode: "Cash",
+        status: "committed",
+        created_at: nowIso,
+      };
+      const movement = createStockMovementRecord({
+        timestamp: nowIso,
+        category: "baked_product",
+        direction: "OUT",
+        channel: "Counter Sale",
+        partyName: resolvedParty,
+        itemName: bakedItem.name,
+        quantity: qtyOrAmount,
+        unit: bakedItem.unit,
+        amountInr,
+      });
+      const undoRecord: UndoRecord = {
+        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "counter_sale",
+        summary: `Reversed counter sale ${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
+        txn_id: entry.txn_id,
+        item_id: bakedItem.item_id,
+        qty: qtyOrAmount,
+        amount_inr: amountInr,
+        movement_ids: [movement.id],
+      };
+
+      if (fsDb) {
+        let newQty = bakedItem.qty_in_stock - qtyOrAmount;
+        await fsDb.runTransaction(async (tx) => {
+          const itemRef = fsDb.collection(COLLECTIONS.baked_products).doc(bakedItem.item_id);
+          const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
+          const [itemSnap, undoSnap] = await Promise.all([tx.get(itemRef), tx.get(undoRef)]);
+          const freshItem = itemSnap.data() as BakedProductItem | undefined;
+          if (!freshItem) {
+            throw new Error(`Baked product "${bakedItem.name}" missing in Firestore.`);
+          }
+          if (freshItem.qty_in_stock < qtyOrAmount) {
+            throw new Error(
+              `Insufficient stock for ${freshItem.name}: requested ${qtyOrAmount} ${freshItem.unit}, available ${freshItem.qty_in_stock} ${freshItem.unit}.`
+            );
+          }
+          newQty = freshItem.qty_in_stock - qtyOrAmount;
+          const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+          tx.update(itemRef, { qty_in_stock: newQty });
+          tx.set(fsDb.collection(COLLECTIONS.khata_entries).doc(entry.txn_id), { ...entry });
+          tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
+            ...movement,
+          });
+          tx.set(undoRef, { records: [...existingUndo, undoRecord] });
+        });
+
+        const state = await readFirestoreDatabase(fsDb, false);
+        return {
+          action_type: actionType,
+          party_name: resolvedParty,
+          item_name: bakedItem.name,
+          qty: qtyOrAmount,
+          unit: bakedItem.unit,
+          new_qty_in_stock: newQty,
+          amount_inr: amountInr,
+          entry,
+          state,
+        };
+      }
+
+      bakedItem.qty_in_stock -= qtyOrAmount;
+      db.khata_entries.push(entry);
+      db.stock_movements = db.stock_movements ?? [];
+      db.stock_movements.unshift(movement);
+      db.undo_stack.push(undoRecord);
+      await writeLocalDatabase(db);
+      return {
+        action_type: actionType,
+        party_name: resolvedParty,
+        item_name: bakedItem.name,
+        qty: qtyOrAmount,
+        unit: bakedItem.unit,
+        new_qty_in_stock: bakedItem.qty_in_stock,
+        amount_inr: amountInr,
+        entry,
         state: db,
       };
     }
@@ -2324,7 +2632,9 @@ export async function undoLastAction() {
             ? fsDb.collection(COLLECTIONS.retailers).doc(record.buyer_id)
             : null;
           const bakedRef =
-            (record.kind === "retailer_credit_sale" || record.kind === "baked_batch_in") &&
+            (record.kind === "retailer_credit_sale" ||
+              record.kind === "baked_batch_in" ||
+              record.kind === "counter_sale") &&
             record.item_id
               ? fsDb.collection(COLLECTIONS.baked_products).doc(record.item_id)
               : null;
@@ -2423,6 +2733,15 @@ export async function undoLastAction() {
               }
               break;
             }
+            case "counter_sale": {
+              if (bakedRef && bakedSnap?.exists && record.qty) {
+                const i = bakedSnap.data() as BakedProductItem;
+                tx.update(bakedRef, {
+                  qty_in_stock: i.qty_in_stock + record.qty,
+                });
+              }
+              break;
+            }
             case "supplier_payment": {
               if (supRef && supSnap?.exists && record.amount_inr) {
                 const s = supSnap.data() as Supplier;
@@ -2515,6 +2834,10 @@ export async function undoLastAction() {
             case "counter_collection": {
               break;
             }
+          }
+
+          for (const movId of record.movement_ids ?? []) {
+            tx.delete(fsDb.collection(COLLECTIONS.stock_movements).doc(movId));
           }
 
           tx.set(undoRef, { records });
@@ -2668,6 +2991,13 @@ export async function undoLastAction() {
           }
           break;
         }
+        case "counter_sale": {
+          const bakedItem = db.baked_products.find((i) => i.item_id === record.item_id);
+          if (bakedItem && record.qty) {
+            bakedItem.qty_in_stock += record.qty;
+          }
+          break;
+        }
         case "supplier_payment": {
           const supplier = db.suppliers.find((s) => s.supplier_id === record.supplier_id);
           if (supplier && record.amount_inr) {
@@ -2763,6 +3093,13 @@ export async function undoLastAction() {
         case "counter_collection": {
           break;
         }
+      }
+
+      if (record.movement_ids && record.movement_ids.length > 0) {
+        const toDelete = new Set(record.movement_ids);
+        db.stock_movements = (db.stock_movements ?? []).filter(
+          (m) => !toDelete.has(m.id)
+        );
       }
 
       await writeLocalDatabase(db);
@@ -3080,6 +3417,25 @@ export async function dispatchOvernightOrders() {
             fsDb.collection(COLLECTIONS.khata_entries).doc(khataEntry.txn_id),
             { ...khataEntry }
           );
+          for (let lineIdx = 0; lineIdx < order.items.length; lineIdx++) {
+            const line = order.items[lineIdx];
+            const matchedBaked = findByName(bakedList, line.itemName);
+            const mov = createStockMovementRecord({
+              id: `mov_${Date.now()}_${idx}_${lineIdx}_${Math.random().toString(36).slice(2, 5)}`,
+              timestamp: nowIso,
+              category: "baked_product",
+              direction: "OUT",
+              channel: "Overnight Order Dispatch",
+              partyName: existingRetailer?.name ?? order.retailerName,
+              itemName: matchedBaked?.name ?? line.itemName,
+              quantity: line.quantity,
+              unit: line.unit,
+              amountInr: Math.round(line.quantity * line.unitPrice),
+            });
+            tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(mov.id), {
+              ...mov,
+            });
+          }
           tx.update(fsDb.collection(COLLECTIONS.overnight_orders).doc(order.id), {
             status: "dispatched",
           });
@@ -3225,6 +3581,26 @@ export async function dispatchOvernightOrders() {
         status: "committed",
         created_at: nowIso,
       });
+
+      db.stock_movements = db.stock_movements ?? [];
+      for (let lineIdx = 0; lineIdx < order.items.length; lineIdx++) {
+        const line = order.items[lineIdx];
+        const matchedBaked = findByName(db.baked_products, line.itemName);
+        db.stock_movements.unshift(
+          createStockMovementRecord({
+            id: `mov_${Date.now()}_${idx}_${lineIdx}_${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: nowIso,
+            category: "baked_product",
+            direction: "OUT",
+            channel: "Overnight Order Dispatch",
+            partyName: retailer.name,
+            itemName: matchedBaked?.name ?? line.itemName,
+            quantity: line.quantity,
+            unit: line.unit,
+            amountInr: Math.round(line.quantity * line.unitPrice),
+          })
+        );
+      }
 
       order.status = "dispatched";
       dispatchedOrders.push(order);
@@ -3502,6 +3878,30 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
             { ...khataEntry }
           );
 
+          const scannedMovements: StockMovement[] = restockItems.map((line, idx) => {
+            const matched = findByName(rawMaterials, line.name.trim());
+            const lineAmt = Math.round(
+              line.lineTotal > 0 ? line.lineTotal : line.unitPrice * line.quantity
+            );
+            return createStockMovementRecord({
+              id: `mov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+              timestamp: nowIso,
+              category: "raw_material",
+              direction: "IN",
+              channel: "Scanned Bill Restock",
+              partyName: updatedSupplier.name,
+              itemName: matched?.name ?? line.name.trim(),
+              quantity: line.quantity,
+              unit: normalizeRawMaterialUnit(line.unit || "kg"),
+              amountInr: lineAmt,
+            });
+          });
+          for (const mov of scannedMovements) {
+            tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(mov.id), {
+              ...mov,
+            });
+          }
+
           const undoRecord: UndoRecord = {
             undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             kind: "scanned_supplier_challan",
@@ -3511,6 +3911,7 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
             supplier_created_new: supplierCreatedNew,
             prev_credit_start_date: prevSupStartDate,
             amount_inr: finalTotalInr,
+            movement_ids: scannedMovements.map((m) => m.id),
             scanned_raw_deltas: Array.from(deltaMap.values()).map((d) => ({
               item_id: d.item.item_id,
               qty_added: d.qtyAdded,
@@ -3638,6 +4039,27 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
         created_at: nowIso,
       };
       db.khata_entries.push(khataEntry);
+      const scannedMovements: StockMovement[] = restockItems.map((line, idx) => {
+        const matched = findByName(db.raw_materials, line.name.trim());
+        const lineAmt = Math.round(
+          line.lineTotal > 0 ? line.lineTotal : line.unitPrice * line.quantity
+        );
+        return createStockMovementRecord({
+          id: `mov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowIso,
+          category: "raw_material",
+          direction: "IN",
+          channel: "Scanned Bill Restock",
+          partyName: supplier.name,
+          itemName: matched?.name ?? line.name.trim(),
+          quantity: line.quantity,
+          unit: normalizeRawMaterialUnit(line.unit || "kg"),
+          amountInr: lineAmt,
+        });
+      });
+      db.stock_movements = db.stock_movements ?? [];
+      db.stock_movements.unshift(...scannedMovements);
+
       db.undo_stack.push({
         undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "scanned_supplier_challan",
@@ -3647,6 +4069,7 @@ export async function commitScannedBill(input: CommitScannedBillInput) {
         supplier_created_new: supplierCreatedNew,
         prev_credit_start_date: prevSupStartDate,
         amount_inr: finalTotalInr,
+        movement_ids: scannedMovements.map((m) => m.id),
         scanned_raw_deltas: scannedDeltas,
       });
 

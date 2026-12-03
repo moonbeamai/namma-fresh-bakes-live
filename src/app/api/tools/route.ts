@@ -35,6 +35,7 @@ type ToolArgs = Record<string, unknown>;
 const VALID_STOCK_OR_PAYMENT_ACTIONS: readonly StockOrPaymentActionType[] = [
   "supplier_stock_in",
   "baked_batch_in",
+  "counter_sale",
   "supplier_payment",
   "b2b_payment",
   "counter_collection",

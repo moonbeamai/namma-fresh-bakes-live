@@ -27,7 +27,12 @@ export interface GstAndAccountantSummary {
 }
 
 export interface GeneratedCsvFile {
-  id: "gst_khata" | "party_ledger" | "inventory" | "utility_bills";
+  id:
+    | "gst_khata"
+    | "party_ledger"
+    | "inventory"
+    | "utility_bills"
+    | "stock_movements";
   title: string;
   subtitle: string;
   filename: string;
@@ -492,6 +497,53 @@ export function generateUtilityBillsCsv(
   };
 }
 
+export function generateDailyStockMovementsCsv(
+  state: BakeryDatabase,
+  referenceDate: Date = new Date()
+): GeneratedCsvFile {
+  const dateKey = getIstDateKey(referenceDate);
+  const headers = [
+    "Date (IST)",
+    "Timestamp",
+    "Category (Raw Material / Baked Product)",
+    "Movement (IN / OUT)",
+    "Channel",
+    "Party Name",
+    "Item Name",
+    "Quantity",
+    "Unit",
+    "Amount (INR)",
+  ];
+
+  const sortedMovements = [...(state.stock_movements ?? [])].sort(
+    (a, b) =>
+      new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  );
+
+  const rows = sortedMovements.map((mov) => [
+    mov.dateIst || getIstDateKey(mov.timestamp),
+    formatIstDateTime(mov.timestamp),
+    mov.category === "raw_material" ? "Raw Material" : "Baked Product",
+    mov.direction,
+    mov.channel,
+    mov.partyName,
+    mov.itemName,
+    mov.quantity,
+    mov.unit,
+    round2(mov.amountInr),
+  ]);
+
+  return {
+    id: "stock_movements",
+    title: "Daily Stock Movement Register",
+    subtitle:
+      "Item IN & OUT log across counter sales, retailer dispatches, supplier restocks & scanned bills",
+    filename: `namma-fresh-bakes-stock-movements-${dateKey}.csv`,
+    rowCount: rows.length,
+    csvContent: buildRfc4180Csv(headers, rows),
+  };
+}
+
 export function generateAllAccountantCsvFiles(
   state: BakeryDatabase,
   referenceDate: Date = new Date()
@@ -501,6 +553,7 @@ export function generateAllAccountantCsvFiles(
     generatePartyLedgerCsv(state, referenceDate),
     generateInventoryValuationCsv(state, referenceDate),
     generateUtilityBillsCsv(state, referenceDate),
+    generateDailyStockMovementsCsv(state, referenceDate),
   ];
 }
 

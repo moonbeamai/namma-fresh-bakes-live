@@ -488,6 +488,13 @@ export function BakeryDashboard() {
             )} to Baked Products.`;
             setActiveTab("inventory");
             setInventorySubTab("baked");
+          } else if (actionType === "counter_sale") {
+            title = `Counter Sale · ${String(result.item_name ?? "")}`;
+            summary = `Sold -${String(result.qty ?? "")} ${String(
+              result.unit ?? ""
+            )} for ₹${Number(result.amount_inr ?? 0).toLocaleString("en-IN")}.`;
+            setActiveTab("inventory");
+            setInventorySubTab("baked");
           } else if (actionType === "counter_collection") {
             title = "EOD Counter Collection Logged";
             summary = `Added +₹${Number(

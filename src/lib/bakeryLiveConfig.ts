@@ -147,7 +147,7 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "log_stock_or_payment",
     description:
-      "Logs raw material supplier deliveries, freshly baked product batches, retailer credit payments, supplier payments, or end-of-day walk-in counter collections.",
+      "Logs raw material supplier deliveries, freshly baked product batches, itemized walk-in counter sales, retailer credit payments, supplier payments, or end-of-day walk-in counter collections.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -156,27 +156,28 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
           enum: [
             "supplier_stock_in",
             "baked_batch_in",
+            "counter_sale",
             "b2b_payment",
             "supplier_payment",
             "counter_collection",
           ],
           description:
-            "Use 'supplier_stock_in' for raw material deliveries, 'baked_batch_in' for freshly baked batches, 'b2b_payment' for retailer credit settlements, 'supplier_payment' for paying vendors, and 'counter_collection' for EOD walk-in counter cash/UPI sales.",
+            "Use 'supplier_stock_in' for raw material deliveries, 'baked_batch_in' for freshly baked batches, 'counter_sale' for itemized walk-in counter cash sales of baked goods, 'b2b_payment' for retailer credit settlements, 'supplier_payment' for paying vendors, and 'counter_collection' for EOD walk-in counter cash/UPI sales.",
         },
         party_name: {
           type: Type.STRING,
           description:
-            "Supplier name (e.g. 'Sri Lakshmi Traders'), Retailer name (e.g. 'Ramesh Cafe'), 'Bakery Kitchen' for baked_batch_in, or 'Counter Collection' for counter_collection.",
+            "Supplier name (e.g. 'Sri Lakshmi Traders'), Retailer name (e.g. 'Ramesh Cafe'), 'Bakery Kitchen' for baked_batch_in, 'Walk-in Counter' for counter_sale, or 'Counter Collection' for counter_collection.",
         },
         item_or_mode: {
           type: Type.STRING,
           description:
-            "Item name for stock-in/baked_batch_in (e.g. 'Maida 50kg', 'Buns'), or payment mode ('Cash' or 'UPI') for payments and counter collections.",
+            "Item name for stock-in/baked_batch_in/counter_sale (e.g. 'Maida 50kg', 'Buns'), or payment mode ('Cash' or 'UPI') for payments and counter collections.",
         },
         qty_or_amount: {
           type: Type.NUMBER,
           description:
-            "Quantity in units for stock-in/baked_batch_in, or amount in INR (e.g. 12500, 8000) for payments and counter_collection.",
+            "Quantity in units for stock-in/baked_batch_in/counter_sale, or amount in INR (e.g. 12500, 8000) for payments and counter_collection.",
         },
       },
       required: ["action_type", "party_name", "item_or_mode", "qty_or_amount"],
