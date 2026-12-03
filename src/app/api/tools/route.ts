@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import {
+  captureOvernightOrder,
   checkStockAndCredit,
   commitCreditSale,
+  dispatchOvernightOrders,
   getBakeryState,
   getInventoryStatus,
+  getMorningBriefing,
   getPartyBalance,
   getPendingPaymentsSummary,
   logOrCheckUtilityBill,
@@ -11,6 +14,7 @@ import {
   requestOwnerApproval,
   resolveApprovalRequest,
   undoLastAction,
+  type OvernightOrderSource,
   type StockOrPaymentActionType,
 } from "@/lib/bakeryStore";
 
@@ -59,6 +63,51 @@ export async function POST(request: Request) {
     }
 
     switch (tool) {
+      case "captureOvernightOrder": {
+        const retailerName =
+          str(args, "retailerName") || str(args, "retailer_name");
+        const rawItems = Array.isArray(args.items) ? args.items : [];
+        const items = rawItems
+          .filter((entry): entry is Record<string, unknown> =>
+            Boolean(entry && typeof entry === "object")
+          )
+          .map((entry) => ({
+            itemName:
+              typeof entry.itemName === "string"
+                ? entry.itemName
+                : typeof entry.item_name === "string"
+                ? entry.item_name
+                : "",
+            quantity: Number(entry.quantity ?? entry.qty ?? 0),
+          }));
+        const language = str(args, "language", "en-IN");
+        const source: OvernightOrderSource =
+          str(args, "source") === "desk" ? "desk" : "voice";
+        const outcome = await captureOvernightOrder({
+          retailerName,
+          items,
+          language,
+          source,
+        });
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "getMorningBriefing": {
+        const outcome = await getMorningBriefing();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
+      case "dispatchOvernightOrders": {
+        const outcome = await dispatchOvernightOrders();
+        const latency_ms = Math.max(1, Math.round(performance.now() - start));
+        const { state, ...result } = outcome;
+        return NextResponse.json({ ok: true, tool, latency_ms, result, state });
+      }
+
       case "listAllInventory": {
         const outcome = await getInventoryStatus(undefined);
         const latency_ms = Math.max(1, Math.round(performance.now() - start));

@@ -87,6 +87,27 @@ export interface UtilityBill {
   status: UtilityBillStatus;
 }
 
+export interface OvernightOrderItem {
+  itemName: string;
+  quantity: number;
+  unit: BakedProductUnit;
+  unitPrice: number;
+}
+
+export type OvernightOrderSource = "voice" | "desk";
+export type OvernightOrderStatus = "pending_morning" | "dispatched";
+
+export interface OvernightOrder {
+  id: string;
+  retailerName: string;
+  items: OvernightOrderItem[];
+  totalAmount: number;
+  language: string;
+  source: OvernightOrderSource;
+  status: OvernightOrderStatus;
+  createdAt: string;
+}
+
 export interface UndoRecord {
   undo_id: string;
   kind:
@@ -117,6 +138,7 @@ export interface BakeryDatabase {
   khata_entries: KhataEntry[];
   approval_queue: ApprovalRequest[];
   utility_bills: UtilityBill[];
+  overnight_orders: OvernightOrder[];
   undo_stack?: UndoRecord[];
 }
 
@@ -130,6 +152,7 @@ const COLLECTIONS = {
   khata_entries: "khata_entries",
   approval_queue: "approval_queue",
   utility_bills: "utility_bills",
+  overnight_orders: "overnight_orders",
   meta: "_bakery_meta",
 } as const;
 
@@ -357,6 +380,34 @@ export function createSeedDatabase(): BakeryDatabase {
         status: "paid",
       },
     ],
+    overnight_orders: [
+      {
+        id: "ov_seed_ramesh",
+        retailerName: "Ramesh Cafe",
+        items: [
+          { itemName: "Buns", quantity: 40, unit: "pcs", unitPrice: 15 },
+          { itemName: "Paneer Puff", quantity: 20, unit: "pcs", unitPrice: 25 },
+        ],
+        totalAmount: 1100,
+        language: "kn-IN",
+        source: "voice",
+        status: "pending_morning",
+        createdAt: daysFromToday(-1),
+      },
+      {
+        id: "ov_seed_krishna",
+        retailerName: "Sri Krishna Bakery",
+        items: [
+          { itemName: "Buns", quantity: 30, unit: "pcs", unitPrice: 15 },
+          { itemName: "Dilpasand", quantity: 15, unit: "pcs", unitPrice: 60 },
+        ],
+        totalAmount: 1350,
+        language: "en-IN",
+        source: "desk",
+        status: "pending_morning",
+        createdAt: daysFromToday(-1),
+      },
+    ],
     undo_stack: [],
   };
 }
@@ -375,7 +426,8 @@ function isValidDatabase(parsed: unknown): parsed is BakeryDatabase {
     Array.isArray(db.retailers) &&
     Array.isArray(db.khata_entries) &&
     Array.isArray(db.approval_queue) &&
-    Array.isArray(db.utility_bills)
+    Array.isArray(db.utility_bills) &&
+    Array.isArray(db.overnight_orders)
   );
 }
 
@@ -438,6 +490,7 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     khataSnap,
     appSnap,
     billSnap,
+    overnightSnap,
   ] = await Promise.all([
     fsDb.collection(COLLECTIONS.raw_materials).get(),
     fsDb.collection(COLLECTIONS.baked_products).get(),
@@ -446,6 +499,7 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     fsDb.collection(COLLECTIONS.khata_entries).get(),
     fsDb.collection(COLLECTIONS.approval_queue).get(),
     fsDb.collection(COLLECTIONS.utility_bills).get(),
+    fsDb.collection(COLLECTIONS.overnight_orders).get(),
   ]);
 
   const ops: BatchOp[] = [];
@@ -513,6 +567,12 @@ async function seedFirestoreDatabase(fsDb: Firestore): Promise<BakeryDatabase> {
     seed.utility_bills,
     (b) => b.bill_id
   );
+  queueCollectionReset(
+    overnightSnap,
+    COLLECTIONS.overnight_orders,
+    seed.overnight_orders,
+    (o) => o.id
+  );
 
   ops.push({
     type: "set",
@@ -561,6 +621,7 @@ async function readFirestoreDatabase(
     khataSnap,
     appSnap,
     billSnap,
+    overnightSnap,
     undoDoc,
   ] = await Promise.all([
     fsDb.collection(COLLECTIONS.raw_materials).get(),
@@ -570,6 +631,7 @@ async function readFirestoreDatabase(
     fsDb.collection(COLLECTIONS.khata_entries).get(),
     fsDb.collection(COLLECTIONS.approval_queue).get(),
     fsDb.collection(COLLECTIONS.utility_bills).get(),
+    fsDb.collection(COLLECTIONS.overnight_orders).get(),
     fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID).get(),
   ]);
 
@@ -621,6 +683,12 @@ async function readFirestoreDatabase(
     BILL_ORDER,
     (b) => b.bill_id
   );
+  const overnight_orders = overnightSnap.docs
+    .map((d) => d.data() as OvernightOrder)
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
   const undoData = undoDoc.data() as { records?: UndoRecord[] } | undefined;
   const undo_stack = Array.isArray(undoData?.records) ? undoData.records : [];
 
@@ -632,6 +700,7 @@ async function readFirestoreDatabase(
     khata_entries,
     approval_queue,
     utility_bills,
+    overnight_orders,
     undo_stack,
   };
 }
@@ -2369,6 +2438,406 @@ export async function undoLastAction() {
         amount_inr: committed.amount_inr,
       },
       undone_entry: committed,
+      state: db,
+    };
+  });
+}
+
+// ============================================================================
+// Overnight Order Capture Desk & Morning Briefing
+// ============================================================================
+
+export interface CaptureOvernightOrderInput {
+  retailerName: string;
+  items: { itemName: string; quantity: number }[];
+  language?: string;
+  source?: OvernightOrderSource;
+}
+
+export async function captureOvernightOrder(input: CaptureOvernightOrderInput) {
+  return withLock(async () => {
+    const retailerInput = input.retailerName?.trim();
+    if (!retailerInput) {
+      throw new Error("Retailer name is required for an overnight order.");
+    }
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      throw new Error("At least one baked product item and quantity is required.");
+    }
+
+    const fsDb = getFirestoreClient();
+    const db = fsDb
+      ? await readFirestoreDatabase(fsDb, true)
+      : await ensureLocalDatabaseFile();
+
+    const matchedRetailer = findByName(db.retailers, retailerInput);
+    const resolvedRetailerName = matchedRetailer?.name ?? retailerInput;
+
+    const mergedByItemId = new Map<string, OvernightOrderItem>();
+    for (const rawLine of input.items) {
+      const qty = Number(rawLine.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new Error(`Invalid quantity (${rawLine.quantity}) for "${rawLine.itemName}".`);
+      }
+      const baked = findByName(db.baked_products, rawLine.itemName);
+      if (!baked) {
+        throw new Error(
+          `Baked product "${rawLine.itemName}" not found. Available baked products: ${db.baked_products
+            .map((p) => p.name)
+            .join(", ")}.`
+        );
+      }
+      const existingLine = mergedByItemId.get(baked.item_id);
+      if (existingLine) {
+        existingLine.quantity += Math.round(qty);
+      } else {
+        mergedByItemId.set(baked.item_id, {
+          itemName: baked.name,
+          quantity: Math.round(qty),
+          unit: baked.unit,
+          unitPrice: baked.selling_price_inr,
+        });
+      }
+    }
+
+    const resolvedItems = Array.from(mergedByItemId.values());
+    const totalAmount = resolvedItems.reduce(
+      (sum, item) => sum + Math.round(item.quantity * item.unitPrice),
+      0
+    );
+
+    const order: OvernightOrder = {
+      id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      retailerName: resolvedRetailerName,
+      items: resolvedItems,
+      totalAmount,
+      language: input.language?.trim() || "en-IN",
+      source: input.source === "desk" ? "desk" : "voice",
+      status: "pending_morning",
+      createdAt: new Date().toISOString(),
+    };
+
+    if (fsDb) {
+      await fsDb
+        .collection(COLLECTIONS.overnight_orders)
+        .doc(order.id)
+        .set({ ...order });
+      const state = await readFirestoreDatabase(fsDb, false);
+      const pendingCount = state.overnight_orders.filter(
+        (o) => o.status === "pending_morning"
+      ).length;
+      return { order, pendingCount, state };
+    }
+
+    db.overnight_orders.unshift(order);
+    await writeLocalDatabase(db);
+    const pendingCount = db.overnight_orders.filter(
+      (o) => o.status === "pending_morning"
+    ).length;
+    return { order, pendingCount, state: db };
+  });
+}
+
+export interface MorningBriefingAggregatedItem {
+  itemName: string;
+  totalQuantity: number;
+  unit: BakedProductUnit;
+  unitPrice: number;
+  subtotalInr: number;
+  currentStock: number;
+  shortfall: number;
+}
+
+export async function getMorningBriefing() {
+  const db = await getBakeryState();
+  const pendingOrders = db.overnight_orders.filter(
+    (o) => o.status === "pending_morning"
+  );
+
+  const itemTotals = new Map<string, MorningBriefingAggregatedItem>();
+  let totalPieces = 0;
+  let totalAmountInr = 0;
+
+  for (const order of pendingOrders) {
+    totalAmountInr += order.totalAmount;
+    for (const line of order.items) {
+      totalPieces += line.quantity;
+      const baked = findByName(db.baked_products, line.itemName);
+      const key = baked?.name ?? line.itemName;
+      const currentStock = baked?.qty_in_stock ?? 0;
+      const existing = itemTotals.get(key);
+      if (existing) {
+        existing.totalQuantity += line.quantity;
+        existing.subtotalInr += Math.round(line.quantity * line.unitPrice);
+        existing.shortfall = Math.max(0, existing.totalQuantity - currentStock);
+      } else {
+        itemTotals.set(key, {
+          itemName: key,
+          totalQuantity: line.quantity,
+          unit: line.unit,
+          unitPrice: line.unitPrice,
+          subtotalInr: Math.round(line.quantity * line.unitPrice),
+          currentStock,
+          shortfall: Math.max(0, line.quantity - currentStock),
+        });
+      }
+    }
+  }
+
+  return {
+    pendingOrderCount: pendingOrders.length,
+    totalPieces,
+    totalAmountInr,
+    aggregatedItems: Array.from(itemTotals.values()),
+    orders: pendingOrders,
+    state: db,
+  };
+}
+
+export async function dispatchOvernightOrders() {
+  return withLock(async () => {
+    const fsDb = getFirestoreClient();
+    const nowIso = new Date().toISOString();
+
+    if (fsDb) {
+      let dispatchedOrders: OvernightOrder[] = [];
+      let totalPieces = 0;
+      let totalAmountInr = 0;
+
+      await fsDb.runTransaction(async (tx) => {
+        const [overnightSnap, bakedSnap, retSnap] = await Promise.all([
+          tx.get(fsDb.collection(COLLECTIONS.overnight_orders)),
+          tx.get(fsDb.collection(COLLECTIONS.baked_products)),
+          tx.get(fsDb.collection(COLLECTIONS.retailers)),
+        ]);
+
+        const pendingOrders = overnightSnap.docs
+          .map((d) => d.data() as OvernightOrder)
+          .filter((o) => o.status === "pending_morning");
+
+        if (pendingOrders.length === 0) {
+          dispatchedOrders = [];
+          return;
+        }
+
+        const bakedList = bakedSnap.docs.map((d) => d.data() as BakedProductItem);
+        const retailerList = retSnap.docs.map((d) => d.data() as Retailer);
+
+        const qtyNeededByItemId = new Map<string, number>();
+        for (const order of pendingOrders) {
+          totalAmountInr += order.totalAmount;
+          for (const line of order.items) {
+            totalPieces += line.quantity;
+            const baked = findByName(bakedList, line.itemName);
+            if (!baked) {
+              throw new Error(`Baked product "${line.itemName}" not found in inventory.`);
+            }
+            qtyNeededByItemId.set(
+              baked.item_id,
+              (qtyNeededByItemId.get(baked.item_id) ?? 0) + line.quantity
+            );
+          }
+        }
+
+        for (const [itemId, needed] of qtyNeededByItemId.entries()) {
+          const baked = bakedList.find((b) => b.item_id === itemId)!;
+          if (baked.qty_in_stock < needed) {
+            throw new Error(
+              `Insufficient baked stock for ${baked.name}: need ${needed} ${baked.unit}, only ${baked.qty_in_stock} ${baked.unit} in stock.`
+            );
+          }
+        }
+
+        // Deduct baked product stock
+        for (const [itemId, needed] of qtyNeededByItemId.entries()) {
+          const baked = bakedList.find((b) => b.item_id === itemId)!;
+          tx.update(fsDb.collection(COLLECTIONS.baked_products).doc(itemId), {
+            qty_in_stock: baked.qty_in_stock - needed,
+          });
+        }
+
+        // Group retailer credit balance updates (existing or new retailer)
+        const pendingRetailerDeltas = new Map<
+          string,
+          { existing?: Retailer; newName?: string; delta: number }
+        >();
+
+        for (let idx = 0; idx < pendingOrders.length; idx++) {
+          const order = pendingOrders[idx];
+          const existingRetailer = findByName(retailerList, order.retailerName);
+          const key = existingRetailer
+            ? existingRetailer.buyer_id
+            : `new:${normalizeText(order.retailerName)}`;
+
+          const entry = pendingRetailerDeltas.get(key);
+          if (entry) {
+            entry.delta += order.totalAmount;
+          } else {
+            pendingRetailerDeltas.set(key, {
+              existing: existingRetailer,
+              newName: order.retailerName,
+              delta: order.totalAmount,
+            });
+          }
+
+          const itemDesc = order.items
+            .map((i) => `${i.quantity} ${i.unit} ${i.itemName}`)
+            .join(", ");
+          const khataEntry: KhataEntry = {
+            txn_id: `txn_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            direction: "out",
+            category: "retailer_credit_sale",
+            party_name: existingRetailer?.name ?? order.retailerName,
+            description: `Morning dispatch (Overnight): ${itemDesc}`,
+            amount_inr: order.totalAmount,
+            payment_mode: "Credit",
+            status: "committed",
+            created_at: nowIso,
+          };
+
+          tx.set(
+            fsDb.collection(COLLECTIONS.khata_entries).doc(khataEntry.txn_id),
+            { ...khataEntry }
+          );
+          tx.update(fsDb.collection(COLLECTIONS.overnight_orders).doc(order.id), {
+            status: "dispatched",
+          });
+        }
+
+        for (const [, info] of pendingRetailerDeltas.entries()) {
+          if (info.existing) {
+            const b = info.existing;
+            tx.update(fsDb.collection(COLLECTIONS.retailers).doc(b.buyer_id), {
+              current_balance_inr: b.current_balance_inr + info.delta,
+              oldest_unpaid_date:
+                b.current_balance_inr <= 0 ? nowIso : b.oldest_unpaid_date,
+            });
+          } else if (info.newName) {
+            const slug = normalizeText(info.newName).replace(/\s+/g, "_").slice(0, 24);
+            const buyerId = `buy_${slug || "retailer"}_${Date.now().toString(36)}`;
+            const newRetailer: Retailer = {
+              buyer_id: buyerId,
+              name: info.newName,
+              credit_limit_inr: 10000,
+              credit_cycle_days: 15,
+              current_balance_inr: info.delta,
+              oldest_unpaid_date: nowIso,
+            };
+            tx.set(fsDb.collection(COLLECTIONS.retailers).doc(buyerId), {
+              ...newRetailer,
+            });
+          }
+        }
+
+        dispatchedOrders = pendingOrders.map((o) => ({
+          ...o,
+          status: "dispatched" as const,
+        }));
+      });
+
+      const state = await readFirestoreDatabase(fsDb, false);
+      return {
+        dispatchedCount: dispatchedOrders.length,
+        totalPieces,
+        totalAmountInr,
+        dispatchedOrders,
+        state,
+      };
+    }
+
+    // Local JSON fallback
+    const db = await ensureLocalDatabaseFile();
+    const pendingOrders = db.overnight_orders.filter(
+      (o) => o.status === "pending_morning"
+    );
+    if (pendingOrders.length === 0) {
+      return {
+        dispatchedCount: 0,
+        totalPieces: 0,
+        totalAmountInr: 0,
+        dispatchedOrders: [] as OvernightOrder[],
+        state: db,
+      };
+    }
+
+    const qtyNeededByItemId = new Map<string, number>();
+    let totalPieces = 0;
+    let totalAmountInr = 0;
+
+    for (const order of pendingOrders) {
+      totalAmountInr += order.totalAmount;
+      for (const line of order.items) {
+        totalPieces += line.quantity;
+        const baked = findByName(db.baked_products, line.itemName);
+        if (!baked) {
+          throw new Error(`Baked product "${line.itemName}" not found in inventory.`);
+        }
+        qtyNeededByItemId.set(
+          baked.item_id,
+          (qtyNeededByItemId.get(baked.item_id) ?? 0) + line.quantity
+        );
+      }
+    }
+
+    for (const [itemId, needed] of qtyNeededByItemId.entries()) {
+      const baked = db.baked_products.find((b) => b.item_id === itemId)!;
+      if (baked.qty_in_stock < needed) {
+        throw new Error(
+          `Insufficient baked stock for ${baked.name}: need ${needed} ${baked.unit}, only ${baked.qty_in_stock} ${baked.unit} in stock.`
+        );
+      }
+    }
+
+    for (const [itemId, needed] of qtyNeededByItemId.entries()) {
+      const baked = db.baked_products.find((b) => b.item_id === itemId)!;
+      baked.qty_in_stock -= needed;
+    }
+
+    const dispatchedOrders: OvernightOrder[] = [];
+    for (let idx = 0; idx < pendingOrders.length; idx++) {
+      const order = pendingOrders[idx];
+      let retailer = findByName(db.retailers, order.retailerName);
+      if (!retailer) {
+        const slug = normalizeText(order.retailerName).replace(/\s+/g, "_").slice(0, 24);
+        retailer = {
+          buyer_id: `buy_${slug || "retailer"}_${Date.now().toString(36)}`,
+          name: order.retailerName,
+          credit_limit_inr: 10000,
+          credit_cycle_days: 15,
+          current_balance_inr: 0,
+          oldest_unpaid_date: nowIso,
+        };
+        db.retailers.push(retailer);
+      }
+      if (retailer.current_balance_inr <= 0) {
+        retailer.oldest_unpaid_date = nowIso;
+      }
+      retailer.current_balance_inr += order.totalAmount;
+
+      const itemDesc = order.items
+        .map((i) => `${i.quantity} ${i.unit} ${i.itemName}`)
+        .join(", ");
+      db.khata_entries.push({
+        txn_id: `txn_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        direction: "out",
+        category: "retailer_credit_sale",
+        party_name: retailer.name,
+        description: `Morning dispatch (Overnight): ${itemDesc}`,
+        amount_inr: order.totalAmount,
+        payment_mode: "Credit",
+        status: "committed",
+        created_at: nowIso,
+      });
+
+      order.status = "dispatched";
+      dispatchedOrders.push(order);
+    }
+
+    await writeLocalDatabase(db);
+    return {
+      dispatchedCount: dispatchedOrders.length,
+      totalPieces,
+      totalAmountInr,
+      dispatchedOrders,
       state: db,
     };
   });

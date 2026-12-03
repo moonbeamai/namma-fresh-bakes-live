@@ -491,6 +491,22 @@ export class LiveVoiceClient {
             toolName = "getFinancialOverview";
             toolArgs = {};
             break;
+          case "captureOvernightOrder":
+            toolName = "captureOvernightOrder";
+            toolArgs = {
+              retailerName: rawArgs.retailerName ?? rawArgs.retailer_name ?? "",
+              items: Array.isArray(rawArgs.items) ? rawArgs.items : [],
+              source: "voice",
+            };
+            break;
+          case "getMorningBriefing":
+            toolName = "getMorningBriefing";
+            toolArgs = {};
+            break;
+          case "dispatchOvernightOrders":
+            toolName = "dispatchOvernightOrders";
+            toolArgs = {};
+            break;
           default:
             toolName = call.name || "";
             toolArgs = rawArgs;

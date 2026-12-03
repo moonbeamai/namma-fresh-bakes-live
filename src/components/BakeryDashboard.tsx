@@ -9,6 +9,7 @@ import {
 } from "@/components/VoiceConsoleCard";
 import { ActionFeedColumn } from "@/components/ActionFeedColumn";
 import { RegistersColumn } from "@/components/RegistersColumn";
+import { OvernightOrdersBar } from "@/components/OvernightOrdersBar";
 import { BottomTelemetryBar } from "@/components/BottomTelemetryBar";
 import {
   LiveVoiceClient,
@@ -21,6 +22,7 @@ import type {
   BakeryDatabase,
   InventorySubTab,
   MicMode,
+  OvernightOrder,
   PendingReadback,
   PromptCardType,
   RegisterTab,
@@ -335,6 +337,46 @@ export function BakeryDashboard() {
             "en-IN"
           )} · Due Bills: ₹${bills.toLocaleString("en-IN")}.`;
           setActiveTab("khata");
+        } else if (toolName === "captureOvernightOrder" && res.ok) {
+          const order = result.order as OvernightOrder | undefined;
+          title = `Overnight Order Queued · ${order?.retailerName ?? ""}`;
+          summary = order
+            ? `${order.items
+                .map((i) => `${i.quantity} ${i.unit} ${i.itemName}`)
+                .join(", ")} (₹${order.totalAmount.toLocaleString(
+                "en-IN"
+              )}) queued for morning.`
+            : "Queued overnight order for tomorrow morning.";
+        } else if (toolName === "getMorningBriefing" && res.ok) {
+          const count = Number(result.pendingOrderCount ?? 0);
+          const pieces = Number(result.totalPieces ?? 0);
+          const totalInr = Number(result.totalAmountInr ?? 0);
+          title = `Morning Briefing (${count} ${count === 1 ? "order" : "orders"})`;
+          summary =
+            count > 0
+              ? `${pieces} pcs total across ${count} pending orders (₹${totalInr.toLocaleString(
+                  "en-IN"
+                )}).`
+              : "No pending overnight orders in queue.";
+        } else if (toolName === "dispatchOvernightOrders" && res.ok) {
+          const count = Number(result.dispatchedCount ?? 0);
+          const pieces = Number(result.totalPieces ?? 0);
+          const totalInr = Number(result.totalAmountInr ?? 0);
+          title =
+            count > 0
+              ? `Morning Dispatch Committed (${count} ${
+                  count === 1 ? "order" : "orders"
+                })`
+              : "No Pending Overnight Orders";
+          summary =
+            count > 0
+              ? `Deducted ${pieces} pcs from Baked Products and posted ₹${totalInr.toLocaleString(
+                  "en-IN"
+                )} to Retailers & Khata.`
+              : "All overnight orders were already dispatched.";
+          if (count > 0) {
+            setActiveTab("khata");
+          }
         } else if (toolName === "check_stock_and_credit") {
           if (result.status === "BLOCKED") {
             status = "blocked";
@@ -1185,6 +1227,134 @@ export function BakeryDashboard() {
     }
   };
 
+  const handleCaptureOvernightOrder = async (payload: {
+    retailerName: string;
+    items: { itemName: string; quantity: number }[];
+    language: string;
+  }): Promise<boolean> => {
+    if (isBusy) return false;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "captureOvernightOrder",
+      title: `Queuing Overnight Order · ${payload.retailerName}`,
+      summary: "Saving pending_morning order to Cloud Firestore...",
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{ order: OvernightOrder }>(
+        "captureOvernightOrder",
+        {
+          retailerName: payload.retailerName,
+          items: payload.items,
+          language: payload.language,
+          source: "desk",
+        }
+      );
+
+      if (res.ok && res.result?.order) {
+        const ord = res.result.order;
+        upsertFeedItem({
+          id: feedId,
+          tool: "captureOvernightOrder",
+          title: `Overnight Order Queued · ${ord.retailerName}`,
+          summary: `${ord.items
+            .map((i) => `${i.quantity} ${i.unit} ${i.itemName}`)
+            .join(", ")} (₹${ord.totalAmount.toLocaleString(
+            "en-IN"
+          )}) queued as pending_morning.`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            source: "desk",
+            amount: `₹${ord.totalAmount.toLocaleString("en-IN")}`,
+          },
+        });
+        return true;
+      }
+
+      upsertFeedItem({
+        id: feedId,
+        tool: "captureOvernightOrder",
+        title: "Overnight Order Failed",
+        summary: res.error ?? "Unable to save overnight order.",
+        status: "blocked",
+        latency_ms: res.latency_ms,
+        timestamp: formatTimeNow(),
+      });
+      return false;
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDispatchOvernightOrders = async (): Promise<boolean> => {
+    if (isBusy) return false;
+    setIsBusy(true);
+    setTurnCount((c) => c + 1);
+    const feedId = makeFeedId();
+
+    upsertFeedItem({
+      id: feedId,
+      tool: "dispatchOvernightOrders",
+      title: "Dispatching Overnight Morning Orders",
+      summary:
+        "Deducting baked goods from Inventory and posting credit entries to Retailers & Khata...",
+      status: "running",
+      timestamp: formatTimeNow(),
+    });
+
+    try {
+      const res = await callTool<{
+        dispatchedCount: number;
+        totalPieces: number;
+        totalAmountInr: number;
+      }>("dispatchOvernightOrders");
+
+      if (res.ok && res.result) {
+        const { dispatchedCount, totalPieces, totalAmountInr } = res.result;
+        upsertFeedItem({
+          id: feedId,
+          tool: "dispatchOvernightOrders",
+          title: `Morning Dispatch Committed (${dispatchedCount} ${
+            dispatchedCount === 1 ? "order" : "orders"
+          })`,
+          summary: `Deducted ${totalPieces} pcs from Baked Products and posted ₹${totalAmountInr.toLocaleString(
+            "en-IN"
+          )} to Retailers & Khata.`,
+          status: "committed",
+          latency_ms: res.latency_ms,
+          timestamp: formatTimeNow(),
+          meta: {
+            pieces: `${totalPieces} pcs`,
+            amount: `₹${totalAmountInr.toLocaleString("en-IN")}`,
+          },
+        });
+        setActiveTab("khata");
+        return true;
+      }
+
+      upsertFeedItem({
+        id: feedId,
+        tool: "dispatchOvernightOrders",
+        title: "Morning Dispatch Blocked",
+        summary: res.error ?? "Unable to dispatch overnight orders.",
+        status: "blocked",
+        latency_ms: res.latency_ms,
+        timestamp: formatTimeNow(),
+      });
+      return false;
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const pendingApprovalCount =
     db?.approval_queue.filter((r) => r.status === "pending").length ?? 0;
 
@@ -1203,6 +1373,14 @@ export function BakeryDashboard() {
       />
 
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+        <OvernightOrdersBar
+          db={db}
+          role={role}
+          isBusy={isBusy}
+          onCaptureOvernightOrder={handleCaptureOvernightOrder}
+          onDispatchOvernightOrders={handleDispatchOvernightOrders}
+        />
+
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
           {/* Left Column: Voice Console Card */}
           <div className="lg:col-span-4">

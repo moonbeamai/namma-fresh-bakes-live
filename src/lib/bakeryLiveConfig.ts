@@ -197,6 +197,50 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     description:
       "Reverses the latest committed credit sale, stock update, or Khata cashbook entry and restores inventory and balances.",
   },
+  {
+    name: "captureOvernightOrder",
+    description:
+      "Captures a late-night or next-morning pre-order into Cloud Firestore overnight_orders with status 'pending_morning'. Does NOT deduct today's stock or post to Khata yet.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        retailerName: {
+          type: Type.STRING,
+          description:
+            "Retailer or bakery buyer name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Krishna Bakery').",
+        },
+        items: {
+          type: Type.ARRAY,
+          description: "List of baked product items and quantities for tomorrow morning.",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              itemName: {
+                type: Type.STRING,
+                description: "Baked product name: 'Buns', 'Paneer Puff', or 'Dilpasand'.",
+              },
+              quantity: {
+                type: Type.NUMBER,
+                description: "Quantity in pieces (e.g. 40).",
+              },
+            },
+            required: ["itemName", "quantity"],
+          },
+        },
+      },
+      required: ["retailerName", "items"],
+    },
+  },
+  {
+    name: "getMorningBriefing",
+    description:
+      "Reads all 'pending_morning' overnight orders from Cloud Firestore and returns aggregated baked items to prepare, pending retailer collections, and total order value.",
+  },
+  {
+    name: "dispatchOvernightOrders",
+    description:
+      "Dispatches all approved 'pending_morning' overnight orders: deducts baked goods from Inventory, posts credit entries to Retailers and Khata, and marks those orders 'dispatched'.",
+  },
 ];
 
 export const BAKERY_LIVE_TOOLS: Tool[] = [
@@ -214,34 +258,42 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, and check any retailer or supplier balance at any time using listAllInventory, checkItemStock, checkPartyBalance, and getFinancialOverview.`,
+    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, capture overnight orders for tomorrow morning, and deliver the morning briefing at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, captureOvernightOrder, getMorningBriefing, and dispatchOvernightOrders.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
-    `- When the user speaks Kannada or Kanglish (e.g., "Maida stock eshtu ide?", "Ramesh Cafe-ge 50 buns credit", "Ella inventory list heli"), ALWAYS reply in natural Bengaluru Kannada.`,
-    `- When the user speaks English (e.g., "List all inventory", "How much maida is left?", "What is Ramesh Cafe's balance?"), ALWAYS reply in crisp Indian English.`,
+    `- Mirror the user's exact language automatically:`,
+    `  * Kannada or Kanglish -> reply in natural Bengaluru Kannada.`,
+    `  * Hindi or Hinglish -> reply in natural conversational Hindi.`,
+    `  * Tamil -> reply in natural conversational Tamil.`,
+    `  * Telugu -> reply in natural conversational Telugu.`,
+    `  * English -> reply in crisp Indian English.`,
     `- Keep spoken replies concise (1-3 short sentences) suited for a busy bakery counter.`,
     ``,
     `KNOWN MASTER RECORDS (match these names when calling tools):`,
     `- Raw Materials: "Maida 50kg", "Nandini Ghee 15kg Tin", "Sunflower Oil 15L", "Sugar 50kg".`,
     `- Baked Products: "Buns", "Paneer Puff", "Dilpasand".`,
     `- Suppliers (Payables): "Sri Lakshmi Traders", "KMF Nandini Depot", "Metro Cash & Carry".`,
-    `- Retailers (Receivables, 15-day credit cycle): "Ramesh Cafe", "Ganesh Tea Stall", "Sri Sai Caterers".`,
+    `- Retailers (Receivables, 15-day credit cycle): "Ramesh Cafe", "Ganesh Tea Stall", "Sri Sai Caterers", "Sri Krishna Bakery".`,
     `- Utility Bills: "BESCOM Electricity", "BWSSB Water", "Shop Rent", "ACT Fibernet".`,
     ``,
     `TOOL SELECTION RULES:`,
-    `1. Read-Only Questions (ALWAYS execute immediately without asking for confirmation):`,
+    `1. Read-Only Questions & Morning Briefing (ALWAYS execute immediately without asking for confirmation):`,
     `   - Full inventory list -> call listAllInventory().`,
     `   - Specific item stock (e.g. "maida", "ಮೈದಾ", "buns", "ghee", "sugar") -> call checkItemStock(itemName).`,
     `   - Specific retailer or supplier balance -> call checkPartyBalance(partyName).`,
     `   - Total pending receivables, supplier payables, or due bills overview -> call getFinancialOverview() (or log_or_check_utility_bill(bill_name="", action="check") for bill details).`,
-    `2. New Retailer Credit Orders:`,
-    `   - ALWAYS call check_stock_and_credit(buyer_name, item_name, qty) FIRST.`,
-    `   - If status is "BLOCKED" due to >15-day overdue balance or credit limit exceeded: NEVER call commit_credit_sale. Immediately call request_owner_approval(buyer_name, item_name, qty, reason), announce clearly why it is blocked, and tell staff the Owner Approval Card is now live.`,
-    `   - If status is "OK": perform a short spoken read-back with the exact ₹ total and new balance, and ask for confirmation BEFORE calling commit_credit_sale.`,
-    `3. Stock-In, Baked Batches, Payments & Counter Sales:`,
+    `   - Morning briefing (e.g. "Give me my morning briefing", "ಬೆಳಗಿನ ಬ್ರೀಫಿಂಗ್ ಕೊಡಿ", "What overnight orders are pending?") -> call getMorningBriefing() immediately and summarize total baked items to prepare and total order value aloud.`,
+    `2. Overnight Pre-Orders vs. Immediate Same-Day Credit Sales (CRITICAL DISTINCTION):`,
+    `   - OVERNIGHT / TOMORROW MORNING ORDERS (e.g. "tomorrow morning", "overnight order", "for morning", "ನಾಳೆ ಬೆಳಿಗ್ಗೆ", "kal subah", "raat ka order"): call captureOvernightOrder({ retailerName, items }) directly so it queues as 'pending_morning' WITHOUT deducting today's stock or posting to Khata yet, and confirm back aloud in the speaker's language.`,
+    `   - IMMEDIATE SAME-DAY RETAILER CREDIT SALES (happening right now at dispatch): ALWAYS call check_stock_and_credit(buyer_name, item_name, qty) FIRST.`,
+    `     * If status is "BLOCKED" due to >15-day overdue balance or credit limit exceeded: NEVER call commit_credit_sale. Immediately call request_owner_approval(buyer_name, item_name, qty, reason), announce clearly why it is blocked, and tell staff the Owner Approval Card is now live.`,
+    `     * If status is "OK": perform a short spoken read-back with the exact ₹ total and new balance, and ask for confirmation BEFORE calling commit_credit_sale.`,
+    `3. Morning Dispatch of Overnight Orders:`,
+    `   - When staff/owner asks to dispatch pending morning overnight orders, ask for brief confirmation ("Confirm dispatching pending overnight orders to Khata?") unless already explicitly confirmed, then call dispatchOvernightOrders().`,
+    `4. Stock-In, Baked Batches, Payments & Counter Sales:`,
     `   - Read back the item/party and ₹ amount briefly before calling log_stock_or_payment unless the user already confirmed the exact details.`,
-    `4. Undo & Bill Payments:`,
+    `5. Undo & Bill Payments:`,
     `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
   ].join("\n");
 }
