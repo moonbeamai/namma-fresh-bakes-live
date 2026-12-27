@@ -1,7 +1,23 @@
-import { Type, type FunctionDeclaration, type Tool } from "@google/genai";
+import {
+  EndSensitivity,
+  StartSensitivity,
+  Type,
+  type FunctionDeclaration,
+  type RealtimeInputConfig,
+  type Tool,
+} from "@google/genai";
 import type { PromptCardType, UserRole } from "@/types/bakery";
 
 export const DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.8-live";
+
+export const BAKERY_LIVE_REALTIME_INPUT_CONFIG: RealtimeInputConfig = {
+  automaticActivityDetection: {
+    startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+    endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+    prefixPaddingMs: 300,
+    silenceDurationMs: 800,
+  },
+};
 
 export function resolveGeminiLiveModel(): string {
   return (
@@ -15,12 +31,12 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "listAllInventory",
     description:
-      "Fetches and returns all items from Cloud Firestore raw_materials and baked_products with their exact quantities and units.",
+      "Fetches and returns all items from Cloud Firestore raw_materials and baked_products with exact sellableQuantity (excluding expired batches) and any expiredQuantity awaiting Day-End Wastage Closeout.",
   },
   {
     name: "checkItemStock",
     description:
-      "Performs a case-insensitive / partial match across Cloud Firestore raw_materials and baked_products (supporting English and Kannada transliterations like 'maida' or 'ಮೈದಾ') and returns the exact current stock and unit.",
+      "Performs a case-insensitive / partial match across Cloud Firestore raw_materials and baked_products (supporting English and Kannada transliterations like 'maida' or 'ಮೈದಾ') and returns sellableQuantity (excluding expired batches), any expiredQuantity awaiting Day-End Wastage Closeout, and unit.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -72,7 +88,7 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "check_stock_and_credit",
     description:
-      "Validates a new retailer B2B credit order before committing: checks baked product quantity, >15-day overdue rules, and credit limit. Always call before commit_credit_sale.",
+      "Validates a new retailer B2B credit order before committing: checks sellable (non-expired) baked product quantity, >15-day overdue rules, and credit limit. Blocks orders if stock is expired. Always call before commit_credit_sale.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -250,12 +266,12 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "getMorningBriefing",
     description:
-      "Reads all 'pending_morning' overnight orders from Cloud Firestore and returns aggregated baked items to prepare, pending retailer collections, and total order value.",
+      "Reads all 'pending_morning' overnight orders from Cloud Firestore and returns aggregated baked items to prepare, sellable stock vs shortfall (excluding expired batches), expired stock alerts awaiting Day-End Wastage Closeout, pending retailer collections, and total order value.",
   },
   {
     name: "dispatchOvernightOrders",
     description:
-      "Dispatches all approved 'pending_morning' overnight orders: deducts baked goods from Inventory, posts credit entries to Retailers and Khata, and marks those orders 'dispatched'.",
+      "Dispatches all approved 'pending_morning' overnight orders using sellable (non-expired) stock only: deducts baked goods from Inventory, posts credit entries to Retailers and Khata, and marks those orders 'dispatched'. Blocks dispatch if stock is expired.",
   },
   {
     name: "prepareWhatsAppNudge",
@@ -339,7 +355,7 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "generateDeliveryChallan",
     description:
-      "Pulls a retailer's latest dispatch/credit order items from Cloud Firestore, computes the GST 2.0 (HSN 1905) invoice & UPI payment link, and opens the Digital Delivery Challan / GST Invoice modal in the UI for printing or WhatsApp sharing.",
+      "Pulls a retailer's latest dispatch/credit order items from Cloud Firestore (or uses provided items), blocks creation if any item relies on expired stock, computes the GST 2.0 (HSN 1905) invoice & UPI payment link, and opens the Digital Delivery Challan / GST Invoice modal in the UI for printing or WhatsApp sharing.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -347,6 +363,25 @@ export const BAKERY_LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
           type: Type.STRING,
           description:
             "Retailer name (e.g. 'Ramesh Cafe', 'Ganesh Tea Stall', 'Sri Sai Caterers', 'Sri Krishna Bakery').",
+        },
+        items: {
+          type: Type.ARRAY,
+          description:
+            "Optional specific baked product items and quantities requested for the challan. Omit to pull from Cloud Firestore order history.",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              itemName: {
+                type: Type.STRING,
+                description: "Baked product name (e.g. 'Buns', 'Paneer Puff').",
+              },
+              quantity: {
+                type: Type.NUMBER,
+                description: "Requested quantity.",
+              },
+            },
+            required: ["itemName", "quantity"],
+          },
         },
       },
       required: ["partyName"],
@@ -369,8 +404,13 @@ export function buildBakerySystemInstruction(
     `Current operator role: ${role}. Active focus card: ${activePromptCard}.`,
     ``,
     `CAPABILITIES:`,
-    `You CAN list all inventory, check exact raw material and baked product stock levels, check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, record day-end wastage or clearance closeouts, generate printable & WhatsApp delivery challans / GST invoices, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, recordDayEndCloseout, generateDeliveryChallan, and prepareWhatsAppNudge.`,
+    `You CAN list all inventory, check exact raw material and baked product sellable stock levels (excluding expired stock), check any retailer or supplier balance, track two-sided 15-day credit reminders (retailers to nudge & supplier payables due within 5d/3d), deliver the Owner Daily Profit & Cashflow Pulse, summarize GST & closing stock valuation for the accountant CSV export, capture overnight orders for tomorrow morning, deliver the morning briefing, log production bake batches with automatic raw-material BOM deduction, record day-end wastage or clearance closeouts, generate printable & WhatsApp delivery challans / GST invoices, and prepare one-tap WhatsApp Khata payment reminders with UPI links at any time using listAllInventory, checkItemStock, checkPartyBalance, getFinancialOverview, getCreditReminders, getDailyProfitAndCashflowPulse, getGstAndAccountantSummary, captureOvernightOrder, getMorningBriefing, dispatchOvernightOrders, logProductionBatch, recordDayEndCloseout, generateDeliveryChallan, and prepareWhatsAppNudge.`,
     `Never tell the user you cannot check inventory levels or list inventory, and never ask the user to log a transaction before answering a read-only question.`,
+    ``,
+    `EXPIRED STOCK EXCLUSION & WASTAGE CLOSEOUT (CRITICAL):`,
+    `- Expired batches (marked expired, where expiryDate < current IST date in Asia/Kolkata, or where shelf life has elapsed) NEVER count toward sellableQuantity or Ready status.`,
+    `- Whenever listAllInventory, checkItemStock, or getMorningBriefing reports expired stock on an item (for example, Paneer Puff with sellableQuantity: 0 and expiredQuantity: 80), you MUST report "0 sellable units" and explicitly note "80 expired units awaiting Day-End Wastage Closeout" (adapted naturally into the speaker's language). Never tell the user expired units are available to sell.`,
+    `- NEVER create sales, counter sales, overnight dispatches, or Delivery Challans / GST Invoices from expired stock. If check_stock_and_credit, log_stock_or_payment(counter_sale), dispatchOvernightOrders, or generateDeliveryChallan blocks due to expired stock, announce the block clearly and offer to run recordDayEndCloseout or logProductionBatch.`,
     ``,
     `STRICT LANGUAGE MIRRORING & TONE:`,
     `- Mirror the user's exact language automatically:`,
@@ -412,6 +452,6 @@ export function buildBakerySystemInstruction(
     `5. Undo, Bill Payments & WhatsApp Khata Nudges:`,
     `   - Use log_or_check_utility_bill to pay/log bills, and undo_last_action when staff asks to undo the last entry.`,
     `   - When the owner asks to send, prepare, or draft a WhatsApp payment reminder or Khata nudge for a retailer (e.g. "Send a WhatsApp reminder to Ramesh Cafe in Kannada", "Ramesh Cafe-ge Kannada-dalli WhatsApp reminder ready maadi"), immediately call prepareWhatsAppNudge({ partyName, language }) (passing "kn", "hi", or "en"), which opens the preview modal in the UI, and briefly confirm the ₹ balance and ready-to-send status aloud in the user's spoken language.`,
-    `   - Delivery Challan / GST Invoice: When the owner asks to generate, print, or share a delivery challan or GST invoice for a buyer (e.g. "Generate delivery challan for Ramesh Cafe", "ರಮೇಶ್ ಕೆಫೆಗೆ ಡೆಲಿವರಿ ಚಲನ್ ರೆಡಿ ಮಾಡಿ", "Ramesh Cafe ka challan banao"), IMMEDIATELY call generateDeliveryChallan({ partyName }), which opens the Digital Delivery Challan modal directly on screen, and confirm the Challan #, Grand Total ₹, GST breakdown, and print/WhatsApp readiness aloud in the speaker's language.`,
+    `   - Delivery Challan / GST Invoice: When the owner asks to generate, print, or share a delivery challan or GST invoice for a buyer (e.g. "Generate delivery challan for Ramesh Cafe", "ರಮೇಶ್ ಕೆಫೆಗೆ ಡೆಲಿವರಿ ಚಲನ್ ರೆಡಿ ಮಾಡಿ", "Ramesh Cafe ka challan banao"), IMMEDIATELY call generateDeliveryChallan({ partyName, items }) (including items if specific items/quantities were named). If allowed, it opens the Digital Delivery Challan modal directly on screen — confirm the Challan #, Grand Total ₹, GST breakdown, and print/WhatsApp readiness aloud; if blocked because of expired stock, explain why it is blocked and note the expired units awaiting Day-End Wastage Closeout.`,
   ].join("\n");
 }

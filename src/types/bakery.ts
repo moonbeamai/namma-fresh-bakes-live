@@ -1,8 +1,10 @@
 import type {
   AllCreditRemindersSummary,
   ApprovalRequest,
+  BakedProductBatch,
   BakedProductItem,
   BakedProductUnit,
+  BakedStockBreakdown,
   BakeryDatabase,
   BatchIngredientCalculationLine,
   BatchIngredientsResult,
@@ -50,8 +52,10 @@ import type {
 export type {
   AllCreditRemindersSummary,
   ApprovalRequest,
+  BakedProductBatch,
   BakedProductItem,
   BakedProductUnit,
+  BakedStockBreakdown,
   BakeryDatabase,
   BatchIngredientCalculationLine,
   BatchIngredientsResult,

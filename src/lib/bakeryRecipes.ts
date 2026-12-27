@@ -1,4 +1,5 @@
 import type { BakedProductUnit, RawMaterialItem } from "@/lib/bakeryStore";
+import { getIstDateKey } from "@/lib/dailyPulse";
 
 export interface RecipeIngredientSpec {
   ingredientName: string;
@@ -77,41 +78,457 @@ export interface BakedFreshnessInfo {
   isExpired: boolean;
 }
 
-export function getBakedFreshnessStatus(
-  item: { name: string; shelfLifeHours?: number; lastBakedAt?: string },
+export interface BakedProductBatch {
+  batchId?: string;
+  id?: string;
+  quantity?: number;
+  qty?: number;
+  qty_in_stock?: number;
+  bakedAt?: string;
+  expiryDate?: string;
+  expiresAt?: string;
+  shelfLifeHours?: number;
+  status?: string;
+  expired?: boolean;
+  isExpired?: boolean;
+}
+
+export interface BakedStockItemInput {
+  item_id?: string;
+  name: string;
+  unit?: string;
+  qty_in_stock: number;
+  shelfLifeHours?: number;
+  lastBakedAt?: string;
+  expiryDate?: string;
+  expiresAt?: string;
+  status?: string;
+  expired?: boolean;
+  isExpired?: boolean;
+  batches?: BakedProductBatch[];
+}
+
+export interface BakedStockBreakdown {
+  totalQuantity: number;
+  sellableQuantity: number;
+  expiredQuantity: number;
+  hasExpiredStock: boolean;
+  isFullyExpired: boolean;
+  isReadyToSell: boolean;
+  earliestSellableExpiresAt: string | null;
+  expiredExpiryDateIst: string | null;
+  freshness: BakedFreshnessInfo;
+  closeoutNotice: string | null;
+}
+
+export interface ChallanStockIssue {
+  itemName: string;
+  requestedQuantity: number;
+  unit: string;
+  sellableQuantity: number;
+  expiredQuantity: number;
+  reason: string;
+}
+
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function resolveBatchQuantity(batch: BakedProductBatch): number {
+  const raw = batch.quantity ?? batch.qty ?? batch.qty_in_stock ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? roundQty3(num) : 0;
+}
+
+function evaluateExpirySource(
+  source: {
+    bakedAt?: string;
+    expiryDate?: string;
+    expiresAt?: string;
+    shelfLifeHours?: number;
+    status?: string;
+    expired?: boolean;
+    isExpired?: boolean;
+  },
+  fallbackShelfLifeHours: number,
   referenceNowMs: number
-): BakedFreshnessInfo {
+): {
+  isExpired: boolean;
+  expiresAtMs: number | null;
+  expiryDateIst: string | null;
+} {
+  if (
+    source.expired === true ||
+    source.isExpired === true ||
+    (typeof source.status === "string" &&
+      source.status.trim().toLowerCase() === "expired")
+  ) {
+    const rawExp = (source.expiryDate ?? source.expiresAt ?? "").trim();
+    const parsedExpMs = rawExp ? new Date(rawExp).getTime() : NaN;
+    const expiryDateIst = rawExp
+      ? ISO_DATE_ONLY_RE.test(rawExp)
+        ? rawExp
+        : getIstDateKey(rawExp) || null
+      : source.bakedAt
+      ? getIstDateKey(
+          new Date(
+            new Date(source.bakedAt).getTime() +
+              (source.shelfLifeHours && source.shelfLifeHours > 0
+                ? source.shelfLifeHours
+                : fallbackShelfLifeHours) *
+                3600000
+          )
+        ) || null
+      : null;
+    return {
+      isExpired: true,
+      expiresAtMs: Number.isNaN(parsedExpMs) ? null : parsedExpMs,
+      expiryDateIst,
+    };
+  }
+
+  if (referenceNowMs <= 0) {
+    return {
+      isExpired: false,
+      expiresAtMs: null,
+      expiryDateIst: null,
+    };
+  }
+
+  const todayIstKey = getIstDateKey(new Date(referenceNowMs));
+  const rawExp = (source.expiryDate ?? source.expiresAt ?? "").trim();
+
+  if (rawExp) {
+    if (ISO_DATE_ONLY_RE.test(rawExp)) {
+      return {
+        isExpired: todayIstKey !== "" && rawExp < todayIstKey,
+        expiresAtMs: null,
+        expiryDateIst: rawExp,
+      };
+    }
+    const expMs = new Date(rawExp).getTime();
+    if (!Number.isNaN(expMs)) {
+      const expIstKey = getIstDateKey(new Date(expMs));
+      return {
+        isExpired:
+          expMs <= referenceNowMs ||
+          (todayIstKey !== "" && expIstKey !== "" && expIstKey < todayIstKey),
+        expiresAtMs: expMs,
+        expiryDateIst: expIstKey || null,
+      };
+    }
+  }
+
+  if (source.bakedAt) {
+    const bakedMs = new Date(source.bakedAt).getTime();
+    if (!Number.isNaN(bakedMs)) {
+      const shelfLife =
+        source.shelfLifeHours && source.shelfLifeHours > 0
+          ? source.shelfLifeHours
+          : fallbackShelfLifeHours;
+      const expiresAtMs = bakedMs + shelfLife * 3600000;
+      const expIstKey = getIstDateKey(new Date(expiresAtMs));
+      return {
+        isExpired:
+          expiresAtMs <= referenceNowMs ||
+          (todayIstKey !== "" && expIstKey !== "" && expIstKey < todayIstKey),
+        expiresAtMs,
+        expiryDateIst: expIstKey || null,
+      };
+    }
+  }
+
+  return {
+    isExpired: false,
+    expiresAtMs: null,
+    expiryDateIst: null,
+  };
+}
+
+export function isBatchExpired(
+  batch: BakedProductBatch,
+  itemName: string,
+  referenceNowMs: number = Date.now(),
+  fallbackShelfLifeHours?: number
+): boolean {
+  const shelfLife =
+    fallbackShelfLifeHours && fallbackShelfLifeHours > 0
+      ? fallbackShelfLifeHours
+      : getDefaultShelfLifeHours(itemName);
+  return evaluateExpirySource(batch, shelfLife, referenceNowMs).isExpired;
+}
+
+export function computeBakedProductStock(
+  item: BakedStockItemInput,
+  referenceNowMs: number = Date.now()
+): BakedStockBreakdown {
+  const totalQuantity = Math.max(
+    0,
+    roundQty3(Number(item.qty_in_stock) || 0)
+  );
   const shelfLifeHours =
     item.shelfLifeHours && item.shelfLifeHours > 0
       ? item.shelfLifeHours
       : getDefaultShelfLifeHours(item.name);
 
-  if (!item.lastBakedAt || referenceNowMs <= 0) {
-    return {
+  let sellableQuantity = 0;
+  let expiredQuantity = 0;
+  let earliestSellableExpiresAtMs: number | null = null;
+  let expiredExpiryDateIst: string | null = null;
+
+  const batches = Array.isArray(item.batches)
+    ? item.batches.filter((b) => resolveBatchQuantity(b) > 0)
+    : [];
+
+  if (batches.length > 0 && totalQuantity > 0) {
+    let rawSellable = 0;
+    let rawExpired = 0;
+
+    for (const batch of batches) {
+      const qty = resolveBatchQuantity(batch);
+      if (qty <= 0) continue;
+
+      const evalRes = evaluateExpirySource(
+        {
+          bakedAt: batch.bakedAt ?? item.lastBakedAt,
+          expiryDate: batch.expiryDate,
+          expiresAt: batch.expiresAt,
+          shelfLifeHours: batch.shelfLifeHours ?? shelfLifeHours,
+          status: batch.status,
+          expired: batch.expired,
+          isExpired: batch.isExpired,
+        },
+        shelfLifeHours,
+        referenceNowMs
+      );
+
+      if (evalRes.isExpired) {
+        rawExpired = roundQty3(rawExpired + qty);
+        if (!expiredExpiryDateIst && evalRes.expiryDateIst) {
+          expiredExpiryDateIst = evalRes.expiryDateIst;
+        }
+      } else {
+        rawSellable = roundQty3(rawSellable + qty);
+        if (
+          evalRes.expiresAtMs !== null &&
+          (earliestSellableExpiresAtMs === null ||
+            evalRes.expiresAtMs < earliestSellableExpiresAtMs)
+        ) {
+          earliestSellableExpiresAtMs = evalRes.expiresAtMs;
+        }
+      }
+    }
+
+    const batchTotal = roundQty3(rawSellable + rawExpired);
+    if (batchTotal === totalQuantity) {
+      sellableQuantity = rawSellable;
+      expiredQuantity = rawExpired;
+    } else if (batchTotal > totalQuantity) {
+      sellableQuantity = Math.min(totalQuantity, rawSellable);
+      expiredQuantity = Math.min(
+        roundQty3(totalQuantity - sellableQuantity),
+        rawExpired
+      );
+    } else {
+      const unbatched = roundQty3(totalQuantity - batchTotal);
+      const itemEval = evaluateExpirySource(
+        {
+          bakedAt: item.lastBakedAt,
+          expiryDate: item.expiryDate,
+          expiresAt: item.expiresAt,
+          shelfLifeHours,
+          status: item.status,
+          expired: item.expired,
+          isExpired: item.isExpired,
+        },
+        shelfLifeHours,
+        referenceNowMs
+      );
+      if (itemEval.isExpired) {
+        sellableQuantity = rawSellable;
+        expiredQuantity = roundQty3(rawExpired + unbatched);
+        if (!expiredExpiryDateIst && itemEval.expiryDateIst) {
+          expiredExpiryDateIst = itemEval.expiryDateIst;
+        }
+      } else {
+        sellableQuantity = roundQty3(rawSellable + unbatched);
+        expiredQuantity = rawExpired;
+        if (
+          itemEval.expiresAtMs !== null &&
+          (earliestSellableExpiresAtMs === null ||
+            itemEval.expiresAtMs < earliestSellableExpiresAtMs)
+        ) {
+          earliestSellableExpiresAtMs = itemEval.expiresAtMs;
+        }
+      }
+    }
+  } else if (totalQuantity > 0) {
+    const itemEval = evaluateExpirySource(
+      {
+        bakedAt: item.lastBakedAt,
+        expiryDate: item.expiryDate,
+        expiresAt: item.expiresAt,
+        shelfLifeHours,
+        status: item.status,
+        expired: item.expired,
+        isExpired: item.isExpired,
+      },
       shelfLifeHours,
-      remainingHours: null,
-      isExpiringSoon: false,
-      isExpired: false,
-    };
+      referenceNowMs
+    );
+    if (itemEval.isExpired) {
+      sellableQuantity = 0;
+      expiredQuantity = totalQuantity;
+      expiredExpiryDateIst = itemEval.expiryDateIst;
+    } else {
+      sellableQuantity = totalQuantity;
+      expiredQuantity = 0;
+      earliestSellableExpiresAtMs = itemEval.expiresAtMs;
+    }
   }
 
-  const bakedMs = new Date(item.lastBakedAt).getTime();
-  if (Number.isNaN(bakedMs)) {
-    return {
-      shelfLifeHours,
-      remainingHours: null,
-      isExpiringSoon: false,
-      isExpired: false,
-    };
+  let remainingHours: number | null = null;
+  if (
+    referenceNowMs > 0 &&
+    earliestSellableExpiresAtMs !== null &&
+    sellableQuantity > 0
+  ) {
+    remainingHours =
+      Math.round(
+        ((earliestSellableExpiresAtMs - referenceNowMs) / 3600000) * 10
+      ) / 10;
+  } else if (
+    referenceNowMs > 0 &&
+    sellableQuantity === 0 &&
+    expiredQuantity > 0 &&
+    item.lastBakedAt
+  ) {
+    const bakedMs = new Date(item.lastBakedAt).getTime();
+    if (!Number.isNaN(bakedMs)) {
+      const elapsedHours = (referenceNowMs - bakedMs) / 3600000;
+      remainingHours = Math.round((shelfLifeHours - elapsedHours) * 10) / 10;
+    }
   }
 
-  const elapsedHours = (referenceNowMs - bakedMs) / (1000 * 60 * 60);
-  const remainingHours = Math.round((shelfLifeHours - elapsedHours) * 10) / 10;
-  return {
+  const isFullyExpired = expiredQuantity > 0 && sellableQuantity <= 0;
+  const hasExpiredStock = expiredQuantity > 0;
+  const isReadyToSell = sellableQuantity > 0;
+
+  const freshness: BakedFreshnessInfo = {
     shelfLifeHours,
     remainingHours,
-    isExpired: remainingHours <= 0,
-    isExpiringSoon: remainingHours <= 6,
+    isExpired: isFullyExpired,
+    isExpiringSoon:
+      isFullyExpired ||
+      (remainingHours !== null && remainingHours <= 6),
+  };
+
+  const closeoutNotice = hasExpiredStock
+    ? `${expiredQuantity} expired units awaiting Day-End Wastage Closeout`
+    : null;
+
+  return {
+    totalQuantity,
+    sellableQuantity,
+    expiredQuantity,
+    hasExpiredStock,
+    isFullyExpired,
+    isReadyToSell,
+    earliestSellableExpiresAt:
+      earliestSellableExpiresAtMs !== null
+        ? new Date(earliestSellableExpiresAtMs).toISOString()
+        : null,
+    expiredExpiryDateIst,
+    freshness,
+    closeoutNotice,
+  };
+}
+
+export function getBakedFreshnessStatus(
+  item: BakedStockItemInput | { name: string; shelfLifeHours?: number; lastBakedAt?: string },
+  referenceNowMs: number
+): BakedFreshnessInfo {
+  const withStock: BakedStockItemInput = {
+    ...item,
+    qty_in_stock: "qty_in_stock" in item ? item.qty_in_stock : 1,
+  };
+  return computeBakedProductStock(withStock, referenceNowMs).freshness;
+}
+
+export function validateDeliveryChallanItems(
+  items: Array<{ itemName: string; quantity: number }>,
+  bakedProducts: BakedStockItemInput[],
+  options?: {
+    nowMs?: number;
+    strictStockCheck?: boolean;
+  }
+): {
+  valid: boolean;
+  issues: ChallanStockIssue[];
+  blockingReason: string | null;
+} {
+  const nowMs = options?.nowMs ?? Date.now();
+  const strictStockCheck = Boolean(options?.strictStockCheck);
+  const issues: ChallanStockIssue[] = [];
+
+  for (const line of items) {
+    const lineName = normalizeName(line.itemName);
+    if (!lineName) continue;
+    const requestedQty = Number(line.quantity) || 0;
+    if (requestedQty <= 0) continue;
+
+    const matched =
+      bakedProducts.find((b) => normalizeName(b.name) === lineName) ??
+      bakedProducts.find(
+        (b) =>
+          normalizeName(b.name).includes(lineName) ||
+          lineName.includes(normalizeName(b.name))
+      );
+
+    if (!matched) continue;
+
+    const stock = computeBakedProductStock(matched, nowMs);
+    const unitLabel = matched.unit ?? "pcs";
+
+    if (stock.hasExpiredStock) {
+      if (stock.sellableQuantity <= 0) {
+        issues.push({
+          itemName: matched.name,
+          requestedQuantity: requestedQty,
+          unit: unitLabel,
+          sellableQuantity: 0,
+          expiredQuantity: stock.expiredQuantity,
+          reason: `Cannot create Delivery Challan for ${matched.name}: 0 sellable units (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout).`,
+        });
+        continue;
+      }
+      if (stock.sellableQuantity < requestedQty) {
+        issues.push({
+          itemName: matched.name,
+          requestedQuantity: requestedQty,
+          unit: unitLabel,
+          sellableQuantity: stock.sellableQuantity,
+          expiredQuantity: stock.expiredQuantity,
+          reason: `Cannot create Delivery Challan for ${matched.name}: requested ${requestedQty} ${unitLabel}, only ${stock.sellableQuantity} sellable units available (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout).`,
+        });
+        continue;
+      }
+    }
+
+    if (strictStockCheck && stock.sellableQuantity < requestedQty) {
+      issues.push({
+        itemName: matched.name,
+        requestedQuantity: requestedQty,
+        unit: unitLabel,
+        sellableQuantity: stock.sellableQuantity,
+        expiredQuantity: stock.expiredQuantity,
+        reason: `Insufficient sellable stock for ${matched.name}: requested ${requestedQty} ${unitLabel}, only ${stock.sellableQuantity} sellable units available.`,
+      });
+    }
+  }
+
+  return {
+    valid: issues.length === 0,
+    issues,
+    blockingReason: issues.length > 0 ? issues.map((i) => i.reason).join(" ") : null,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   type UsageMetadata,
 } from "@google/genai";
 import {
+  BAKERY_LIVE_REALTIME_INPUT_CONFIG,
   BAKERY_LIVE_TOOLS,
   buildBakerySystemInstruction,
 } from "@/lib/bakeryLiveConfig";
@@ -147,8 +148,12 @@ export class LiveVoiceClient {
   private outputTranscriptBuffer = "";
   private lastUserActivityAt: number | null = null;
   private awaitingFirstReplyChunk = false;
-  private consecutiveSpeechFrames = 0;
   private lastBargeInAt = 0;
+  private modelTurnInFlight = false;
+  private ignoringCurrentModelTurnAudio = false;
+  private readonly zeroSilencePcmBase64 = arrayBufferToBase64(
+    new Int16Array(320).buffer
+  );
 
   constructor(callbacks: LiveVoiceClientCallbacks) {
     this.callbacks = callbacks;
@@ -156,6 +161,10 @@ export class LiveVoiceClient {
 
   getConnectionState(): LiveConnectionState {
     return this.state;
+  }
+
+  isModelSpeaking(): boolean {
+    return this.activeSources.size > 0 || this.state === "speaking";
   }
 
   private setState(next: LiveConnectionState, errorMessage?: string) {
@@ -176,6 +185,8 @@ export class LiveVoiceClient {
     this.outputTranscriptBuffer = "";
     this.lastUserActivityAt = null;
     this.awaitingFirstReplyChunk = false;
+    this.modelTurnInFlight = false;
+    this.ignoringCurrentModelTurnAudio = false;
     this.setState("connecting");
 
     try {
@@ -220,6 +231,7 @@ export class LiveVoiceClient {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          realtimeInputConfig: BAKERY_LIVE_REALTIME_INPUT_CONFIG,
           systemInstruction: {
             parts: [
               {
@@ -294,8 +306,8 @@ export class LiveVoiceClient {
       audio: {
         channelCount: 1,
         echoCancellation: true,
-        autoGainControl: true,
-        noiseSuppression: this.rnnoiseActive,
+        autoGainControl: false,
+        noiseSuppression: true,
       },
     });
 
@@ -331,33 +343,38 @@ export class LiveVoiceClient {
 
     this.workletNode.port.onmessage = (event) => {
       const payload = event.data as
-        | { type: "audio"; pcm16: ArrayBuffer; level: number }
+        | { type: "audio"; pcm16: ArrayBuffer; level: number; gated?: boolean }
         | { type: "level"; level: number };
       if (!payload) return;
 
-      const normalizedLevel = Math.min(1, payload.level * 6);
+      const modelSpeaking = this.isModelSpeaking();
+      const normalizedLevel = modelSpeaking
+        ? 0
+        : Math.min(1, payload.level * 6);
       this.callbacks.onMicLevel(normalizedLevel);
 
       if (payload.type !== "audio" || !this.session) return;
 
-      // Local VAD barge-in: if Gemini audio is actively playing and staff speaks loudly,
-      // flush the playback queue immediately for crisp interruption.
-      if (this.activeSources.size > 0 && payload.level > 0.065) {
-        this.consecutiveSpeechFrames += 1;
-        if (this.consecutiveSpeechFrames >= 2) {
-          this.stopPlayback();
-          this.emitBargeIn("voice");
-        }
-      } else {
-        this.consecutiveSpeechFrames = 0;
+      // Anti-barge-in isolation: mute outgoing mic audio while the model playback
+      // queue is actively speaking, and forward zeroed silence buffers when gated.
+      if (modelSpeaking) {
+        this.session.sendRealtimeInput({
+          audio: {
+            data: this.zeroSilencePcmBase64,
+            mimeType: "audio/pcm;rate=16000",
+          },
+        });
+        return;
       }
 
-      if (payload.level > 0.025) {
+      if (!payload.gated && payload.level >= 0.015) {
         this.lastUserActivityAt = performance.now();
         this.awaitingFirstReplyChunk = true;
       }
 
-      const base64 = arrayBufferToBase64(payload.pcm16);
+      const base64 = payload.gated
+        ? this.zeroSilencePcmBase64
+        : arrayBufferToBase64(payload.pcm16);
       this.session.sendRealtimeInput({
         audio: {
           data: base64,
@@ -426,8 +443,9 @@ export class LiveVoiceClient {
     if (track?.applyConstraints) {
       try {
         await track.applyConstraints({
-          noiseSuppression: enabled,
+          noiseSuppression: true,
           echoCancellation: true,
+          autoGainControl: false,
         });
       } catch {
         // Ignore constraint errors on browsers that disallow mid-stream updates
@@ -448,6 +466,8 @@ export class LiveVoiceClient {
     const sc = message.serverContent;
 
     if (sc?.interrupted) {
+      this.modelTurnInFlight = false;
+      this.ignoringCurrentModelTurnAudio = false;
       this.stopPlayback();
       this.flushTranscripts();
       this.emitBargeIn("server");
@@ -457,15 +477,18 @@ export class LiveVoiceClient {
       this.inputTranscriptBuffer += sc.inputTranscription.text;
     }
 
-    if (sc?.outputTranscription?.text) {
+    if (sc?.outputTranscription?.text && !this.ignoringCurrentModelTurnAudio) {
       this.outputTranscriptBuffer += sc.outputTranscription.text;
     }
 
     if (sc?.modelTurn?.parts) {
-      for (const part of sc.modelTurn.parts) {
-        if (part.inlineData?.data) {
-          this.recordReplyLatencyIfAwaiting();
-          this.enqueuePcm24kAudio(part.inlineData.data);
+      this.modelTurnInFlight = true;
+      if (!this.ignoringCurrentModelTurnAudio) {
+        for (const part of sc.modelTurn.parts) {
+          if (part.inlineData?.data) {
+            this.recordReplyLatencyIfAwaiting();
+            this.enqueuePcm24kAudio(part.inlineData.data);
+          }
         }
       }
     }
@@ -578,6 +601,7 @@ export class LiveVoiceClient {
                 rawArgs.party_name ??
                 rawArgs.retailerName ??
                 "",
+              ...(Array.isArray(rawArgs.items) ? { items: rawArgs.items } : {}),
             };
             break;
           default:
@@ -632,6 +656,8 @@ export class LiveVoiceClient {
     }
 
     if (sc?.turnComplete || sc?.generationComplete) {
+      this.modelTurnInFlight = false;
+      this.ignoringCurrentModelTurnAudio = false;
       this.flushTranscripts();
       if (sc.turnComplete) {
         this.callbacks.onTelemetry({ incrementTurn: true });
@@ -704,6 +730,13 @@ export class LiveVoiceClient {
     };
 
     source.start(startAt);
+  }
+
+  manualInterrupt(): void {
+    this.ignoringCurrentModelTurnAudio = this.modelTurnInFlight;
+    this.stopPlayback();
+    this.flushTranscripts();
+    this.emitBargeIn("voice");
   }
 
   stopPlayback() {

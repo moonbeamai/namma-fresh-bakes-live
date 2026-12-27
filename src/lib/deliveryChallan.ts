@@ -325,6 +325,7 @@ export function extractChallanItemsForParty(
   items: DeliveryChallanLineInput[];
   dateIst: string;
   paymentStatus: "15-Day Credit" | "Paid" | "Pending Collection";
+  source: "committed_sale" | "overnight_order" | "balance_lot" | "default_quote";
 } {
   const lower = partyName.trim().toLowerCase();
   const retailer = (state.retailers ?? []).find(
@@ -353,6 +354,7 @@ export function extractChallanItemsForParty(
       dateIst: getIstDateKey(latestSale.created_at),
       paymentStatus:
         retailer && retailer.current_balance_inr <= 0 ? "Paid" : "15-Day Credit",
+      source: "committed_sale",
     };
   }
 
@@ -374,10 +376,11 @@ export function extractChallanItemsForParty(
           : retailer && retailer.current_balance_inr <= 0
           ? "Paid"
           : "15-Day Credit",
+      source: latestOvernight.status === "pending_morning" ? "overnight_order" : "committed_sale",
     };
   }
 
-  // 3. Fallback: outstanding balance lot or starter 40 Buns quote for ₹0 balance retailer
+  // 3. Fallback: outstanding balance lot or starter 20 Buns quote for ₹0 balance retailer
   if (retailer && retailer.current_balance_inr > 0) {
     return {
       items: [
@@ -390,6 +393,7 @@ export function extractChallanItemsForParty(
       ],
       dateIst: getIstDateKey(new Date()),
       paymentStatus: "15-Day Credit",
+      source: "balance_lot",
     };
   }
 
@@ -408,5 +412,6 @@ export function extractChallanItemsForParty(
     ],
     dateIst: getIstDateKey(new Date()),
     paymentStatus: retailer && retailer.current_balance_inr <= 0 ? "Paid" : "15-Day Credit",
+    source: "default_quote",
   };
 }

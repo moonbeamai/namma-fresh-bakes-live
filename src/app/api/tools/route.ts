@@ -143,9 +143,24 @@ export async function POST(request: Request) {
         const partyName =
           str(args, "partyName") || str(args, "party_name") || str(args, "retailerName");
         const challanNumber = str(args, "challanNumber");
+        const rawItems = Array.isArray(args.items) ? args.items : undefined;
+        const items = rawItems
+          ?.filter((entry): entry is Record<string, unknown> =>
+            Boolean(entry && typeof entry === "object")
+          )
+          .map((entry) => ({
+            itemName:
+              typeof entry.itemName === "string"
+                ? entry.itemName
+                : typeof entry.item_name === "string"
+                ? entry.item_name
+                : "",
+            quantity: Number(entry.quantity ?? entry.qty ?? 0),
+          }));
         const outcome = await generateDeliveryChallan({
           partyName,
           challanNumber: challanNumber || undefined,
+          items,
         });
         const latency_ms = Math.max(1, Math.round(performance.now() - start));
         const { state, ...result } = outcome;

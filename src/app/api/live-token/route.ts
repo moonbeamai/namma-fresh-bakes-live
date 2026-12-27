@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI, Modality } from "@google/genai";
 import {
+  BAKERY_LIVE_REALTIME_INPUT_CONFIG,
   BAKERY_LIVE_TOOLS,
   buildBakerySystemInstruction,
   resolveGeminiLiveModel,
@@ -87,6 +88,7 @@ export async function POST(request: Request) {
             responseModalities: [Modality.AUDIO],
             inputAudioTranscription: {},
             outputAudioTranscription: {},
+            realtimeInputConfig: BAKERY_LIVE_REALTIME_INPUT_CONFIG,
             systemInstruction: {
               parts: [
                 {

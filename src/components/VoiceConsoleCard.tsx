@@ -155,34 +155,35 @@ export function VoiceConsoleCard({
   const isConnected =
     connectionState === "listening" || connectionState === "speaking";
   const isConnecting = connectionState === "connecting";
+  const isModelSpeaking = connectionState === "speaking";
   const badge = connectionBadgeMeta(connectionState);
 
   const isStreamingAudio =
-    isConnected && (micMode === "Hands-Free" || pttHeld);
+    isConnected && !isModelSpeaking && (micMode === "Hands-Free" || pttHeld);
 
   const ringScale = isStreamingAudio
     ? 1 + Math.min(0.42, micLevel * 0.42)
-    : connectionState === "speaking"
+    : isModelSpeaking
     ? 1.12
     : 1;
 
   return (
-    <section className="flex flex-col gap-4 rounded-2xl border border-[#E8EAED] bg-[#FFFFFF] p-5 shadow-2xs">
+    <section className="flex flex-col gap-4 rounded-2xl border border-[#E8EAED] bg-[#FFFFFF] p-4 sm:p-5 shadow-2xs min-w-0">
       {/* Card Header */}
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-[#202124]">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold text-[#202124]">
               Voice Ops Console
             </h2>
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${badge.cls}`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-sm font-medium ${badge.cls}`}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
               {badge.label}
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-[#5F6368]">
+          <p className="mt-0.5 text-sm text-[#5F6368]">
             {role === "Dispatch Staff"
               ? "Kanglish & English voice dispatch · Gemini Live PCM audio"
               : "Owner voice override & ledger audit mode"}
@@ -190,8 +191,8 @@ export function VoiceConsoleCard({
         </div>
 
         {bargeInActive && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[#FAD29C] bg-[#FEF7E0] px-2.5 py-1 text-[11px] font-semibold text-[#E37400] animate-pulse">
-            <AlertTriangle className="h-3 w-3" />
+          <span className="inline-flex items-center gap-1 rounded-full border border-[#FAD29C] bg-[#FEF7E0] px-2.5 py-1 text-sm font-semibold text-[#E37400] animate-pulse">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             Barge-In Interrupt
           </span>
         )}
@@ -199,9 +200,9 @@ export function VoiceConsoleCard({
 
       {/* Actionable Error Banner */}
       {connectionState === "error" && connectionError && (
-        <div className="rounded-xl border border-[#FAD2CF] bg-[#FCE8E6]/80 px-3 py-2 text-xs text-[#D93025]">
+        <div className="rounded-xl border border-[#FAD2CF] bg-[#FCE8E6]/80 px-3 py-2.5 text-sm text-[#D93025]">
           <div className="font-semibold">Voice Connection Error</div>
-          <p className="mt-0.5 leading-relaxed">{connectionError}</p>
+          <p className="mt-0.5 leading-relaxed break-words">{connectionError}</p>
         </div>
       )}
 
@@ -210,25 +211,25 @@ export function VoiceConsoleCard({
         <button
           type="button"
           onClick={onToggleRnnoise}
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+          className={`inline-flex min-h-10 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
             rnnoiseActive
               ? "bg-[#E6F4EA] text-[#1E8E3E] ring-1 ring-[#CEEAD6]"
               : "bg-[#F1F3F4] text-[#5F6368] ring-1 ring-[#E8EAED]"
           }`}
         >
-          <AudioWaveform className="h-3.5 w-3.5" />
-          RNNoise {rnnoiseActive ? "Active" : "Off"}
+          <AudioWaveform className="h-4 w-4 shrink-0" />
+          Noise Gate {rnnoiseActive ? "Active" : "Off"}
         </button>
 
         <button
           type="button"
           onClick={onToggleMicMode}
-          className="inline-flex items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#F8F9FA] px-3 py-1 text-xs font-medium text-[#202124] hover:bg-[#F1F3F4] transition-colors cursor-pointer"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#F8F9FA] px-3.5 py-1.5 text-sm font-medium text-[#202124] hover:bg-[#F1F3F4] transition-colors cursor-pointer"
         >
           {micMode === "Hands-Free" ? (
-            <Radio className="h-3.5 w-3.5 text-[#1A73E8]" />
+            <Radio className="h-4 w-4 shrink-0 text-[#1A73E8]" />
           ) : (
-            <Hand className="h-3.5 w-3.5 text-[#5F6368]" />
+            <Hand className="h-4 w-4 shrink-0 text-[#5F6368]" />
           )}
           {micMode}
         </button>
@@ -236,15 +237,17 @@ export function VoiceConsoleCard({
         <button
           type="button"
           onClick={onTriggerBargeIn}
-          title="Interrupt playback / simulate Barge-In"
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-            bargeInActive
+          title="Manually interrupt assistant playback and unmute microphone"
+          className={`inline-flex min-h-10 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors cursor-pointer ${
+            isModelSpeaking
+              ? "bg-[#D93025] text-white shadow-2xs hover:bg-[#B3261E]"
+              : bargeInActive
               ? "bg-[#FEF7E0] text-[#E37400] ring-1 ring-[#FAD29C]"
               : "bg-[#F8F9FA] text-[#5F6368] border border-[#E8EAED] hover:bg-[#FEF7E0] hover:text-[#E37400]"
           }`}
         >
-          <Zap className="h-3 w-3" />
-          Barge-In
+          <Zap className="h-3.5 w-3.5 shrink-0" />
+          {isModelSpeaking ? "Tap to Interrupt" : "Barge-In"}
         </button>
       </div>
 
@@ -265,7 +268,7 @@ export function VoiceConsoleCard({
               />
               <span className="animate-mic-ripple absolute h-24 w-24 rounded-full bg-[#1A73E8]/15" />
             </>
-          ) : connectionState === "speaking" ? (
+          ) : isModelSpeaking ? (
             <span
               className="absolute h-24 w-24 rounded-full bg-[#1E8E3E]/20 transition-transform duration-150"
               style={{ transform: `scale(${ringScale})` }}
@@ -321,7 +324,7 @@ export function VoiceConsoleCard({
           >
             {isConnecting ? (
               <Loader2 className="h-8 w-8 animate-spin" />
-            ) : connectionState === "speaking" && !pttHeld ? (
+            ) : isModelSpeaking && !pttHeld ? (
               <Volume2 className="h-8 w-8 animate-pulse" />
             ) : isConnected && micMode === "Hands-Free" ? (
               <MicOff className="h-8 w-8" />
@@ -334,20 +337,20 @@ export function VoiceConsoleCard({
         <div className="mt-4 flex flex-col items-center gap-1.5 text-center">
           <div className="flex items-center gap-1.5">
             {isConnecting ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A73E8]">
-                <Sparkles className="h-3.5 w-3.5 animate-pulse" />
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1A73E8]">
+                <Sparkles className="h-4 w-4 animate-pulse shrink-0" />
                 Minting token &amp; opening Gemini Live stream...
               </span>
-            ) : connectionState === "speaking" ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E8E3E]">
-                <span className="h-2 w-2 rounded-full bg-[#1E8E3E] animate-pulse" />
-                Assistant Speaking · Speak anytime to barge in
+            ) : isModelSpeaking ? (
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1E8E3E]">
+                <span className="h-2 w-2 rounded-full bg-[#1E8E3E] animate-pulse shrink-0" />
+                Assistant Speaking · Mic muted (anti-bleed)
               </span>
             ) : isConnected ? (
               micMode === "Hold-to-Talk" ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A73E8]">
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1A73E8]">
                   <span
-                    className={`h-2 w-2 rounded-full ${
+                    className={`h-2 w-2 rounded-full shrink-0 ${
                       pttHeld ? "bg-[#1E8E3E] animate-pulse" : "bg-[#1A73E8]"
                     }`}
                   />
@@ -356,33 +359,44 @@ export function VoiceConsoleCard({
                     : "Connected · Hold Mic or Spacebar to talk"}
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A73E8]">
-                  <span className="h-2 w-2 rounded-full bg-[#1A73E8] animate-pulse" />
-                  Live Hands-Free · Streaming 16kHz PCM
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1A73E8]">
+                  <span className="h-2 w-2 rounded-full bg-[#1A73E8] animate-pulse shrink-0" />
+                  Live Hands-Free · 20ms PCM + 0.015 RMS Gate
                 </span>
               )
             ) : (
-              <span className="text-xs font-medium text-[#202124]">
+              <span className="text-sm font-medium text-[#202124]">
                 Tap Mic to Start Live Voice Ops
               </span>
             )}
           </div>
 
-          <p className="text-[11px] text-[#5F6368]">
+          <p className="text-sm text-[#5F6368]">
             {isConnected
-              ? `WebSocket active · 16kHz in / 24kHz out · ${
-                  rnnoiseActive ? "Noise filter ON" : "Raw mic"
+              ? `AGC Off · 0.015 RMS Gate · Low VAD · ${
+                  rnnoiseActive ? "High-pass filter ON" : "High-pass OFF"
                 }`
-              : "16kHz AudioWorklet · Ephemeral token · Real-time tool calling"}
+              : "16kHz 20ms AudioWorklet · AGC Off · Low VAD · Ephemeral token"}
           </p>
+
+          {isModelSpeaking && (
+            <button
+              type="button"
+              onClick={onTriggerBargeIn}
+              className="mt-1 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#D93025] px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-[#B3261E] cursor-pointer"
+            >
+              <Zap className="h-4 w-4 shrink-0" />
+              Tap to Interrupt
+            </button>
+          )}
 
           {isConnected && micMode === "Hold-to-Talk" && (
             <button
               type="button"
               onClick={onDisconnect}
-              className="mt-1 inline-flex items-center gap-1 rounded-full border border-[#FAD2CF] bg-[#FFFFFF] px-3 py-1 text-[11px] font-medium text-[#D93025] hover:bg-[#FCE8E6] cursor-pointer"
+              className="mt-1 inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[#FAD2CF] bg-[#FFFFFF] px-4 py-1.5 text-sm font-medium text-[#D93025] hover:bg-[#FCE8E6] cursor-pointer"
             >
-              <Power className="h-3 w-3" />
+              <Power className="h-3.5 w-3.5 shrink-0" />
               End Live Session
             </button>
           )}
@@ -391,9 +405,9 @@ export function VoiceConsoleCard({
 
       {/* Active Prompt Card Selector */}
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between text-sm">
           <span className="font-medium text-[#5F6368]">Active Prompt Card</span>
-          <span className="font-mono text-[11px] text-[#1A73E8]">
+          <span className="font-mono text-sm text-[#1A73E8]">
             {activePromptCard}
           </span>
         </div>
@@ -405,7 +419,7 @@ export function VoiceConsoleCard({
                 key={card}
                 type="button"
                 onClick={() => onSelectPromptCard(card)}
-                className={`rounded-lg py-1.5 text-xs font-medium transition-all cursor-pointer ${
+                className={`min-h-10 rounded-lg py-1.5 text-sm font-medium transition-all cursor-pointer ${
                   active
                     ? "bg-[#FFFFFF] text-[#1A73E8] shadow-2xs ring-1 ring-[#D2E3FC]"
                     : "text-[#5F6368] hover:text-[#202124]"
@@ -420,17 +434,17 @@ export function VoiceConsoleCard({
 
       {/* Command Simulator Box (6 compact chips) */}
       <div className="flex flex-col gap-2 rounded-2xl border border-[#E8EAED] bg-[#F8F9FA] p-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#202124]">
-            <Terminal className="h-3.5 w-3.5 text-[#1A73E8]" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-[#202124]">
+            <Terminal className="h-4 w-4 text-[#1A73E8] shrink-0" />
             Command Simulator
           </div>
-          <span className="text-[11px] text-[#5F6368]">
+          <span className="text-sm text-[#5F6368]">
             Executes live API tools
           </span>
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           {DEMO_COMMANDS.map((cmd) => {
             const badgeStyle =
               cmd.tone === "red"
@@ -456,20 +470,20 @@ export function VoiceConsoleCard({
                 type="button"
                 disabled={isBusy}
                 onClick={() => onRunDemoCommand(cmd)}
-                className="group flex flex-col items-start gap-0.5 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-left transition-all hover:border-[#1A73E8]/50 hover:shadow-xs active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+                className="group flex min-h-11 flex-col items-start gap-1 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2.5 text-left transition-all hover:border-[#1A73E8]/50 hover:shadow-xs active:scale-[0.99] disabled:opacity-50 cursor-pointer min-w-0"
               >
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 text-xs font-semibold text-[#202124] group-hover:text-[#1A73E8]">
+                <div className="flex w-full flex-wrap items-center justify-between gap-2 min-w-0">
+                  <span className="flex items-center gap-2 text-sm font-semibold text-[#202124] group-hover:text-[#1A73E8] min-w-0 break-words">
                     <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
                     “{cmd.label}”
                   </span>
                   <span
-                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${badgeStyle}`}
+                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-sm font-medium ${badgeStyle}`}
                   >
                     {cmd.promptCard}
                   </span>
                 </div>
-                <span className="pl-4 text-[11px] text-[#5F6368]">
+                <span className="pl-4 text-sm text-[#5F6368] break-words">
                   {cmd.subtitle}
                 </span>
               </button>

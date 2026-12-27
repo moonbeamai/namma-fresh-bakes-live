@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   Copy,
   FileText,
@@ -11,11 +12,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { validateDeliveryChallanItems } from "@/lib/bakeryRecipes";
 import {
   buildDefaultChallanNumber,
   buildDeliveryChallanData,
 } from "@/lib/deliveryChallan";
 import { DEFAULT_BAKERY_UPI_ID } from "@/lib/creditReminders";
+import { useIstNowMs } from "@/lib/useIstClock";
 import type {
   BakeryDatabase,
   DeliveryChallanLineInput,
@@ -29,18 +32,21 @@ export interface DeliveryChallanModalTarget {
   items: DeliveryChallanLineInput[];
   challanNumber?: string;
   notes?: string;
+  fromCommittedSale?: boolean;
   openedAt: number;
 }
 
 interface DeliveryChallanModalProps {
   target: DeliveryChallanModalTarget;
   db: BakeryDatabase | null;
+  nowMs?: number;
   onClose: () => void;
 }
 
 export function DeliveryChallanModal({
   target,
   db,
+  nowMs = 0,
   onClose,
 }: DeliveryChallanModalProps) {
   const [phone, setPhone] = useState(target.phone ?? "");
@@ -59,6 +65,17 @@ export function DeliveryChallanModal({
   const [copied, setCopied] = useState(false);
 
   const bakeryUpiId = db?.bakeryUpiId?.trim() || DEFAULT_BAKERY_UPI_ID;
+  const istNowMs = useIstNowMs();
+  const effectiveNowMs = nowMs > 0 ? nowMs : istNowMs;
+
+  const challanValidation = useMemo(
+    () =>
+      validateDeliveryChallanItems(lines, db?.baked_products ?? [], {
+        nowMs: effectiveNowMs,
+        strictStockCheck: !target.fromCommittedSale,
+      }),
+    [db?.baked_products, effectiveNowMs, lines, target.fromCommittedSale]
+  );
 
   const challan = useMemo(
     () =>
@@ -143,11 +160,11 @@ export function DeliveryChallanModal({
             <div className="min-w-0">
               <h2
                 id="delivery-challan-title"
-                className="truncate text-sm font-semibold text-[#202124]"
+                className="text-base font-semibold text-[#202124]"
               >
                 Digital Delivery Challan &amp; GST Invoice
               </h2>
-              <p className="truncate text-[11px] text-[#5F6368]">
+              <p className="text-sm text-[#5F6368]">
                 HSN 1905 tax split · Ready for A4/thermal print &amp; WhatsApp dispatch
               </p>
             </div>
@@ -156,34 +173,34 @@ export function DeliveryChallanModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-[#5F6368] hover:bg-[#E8EAED]/70 cursor-pointer"
+            className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full p-2 text-[#5F6368] hover:bg-[#E8EAED]/70 cursor-pointer"
             aria-label="Close Delivery Challan modal"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Scrollable Printable Challan Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
           {/* Official Challan Banner */}
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] p-4">
-            <div>
+            <div className="min-w-0">
               <div className="text-base font-bold text-[#202124]">
                 Namma Fresh Bakes
               </div>
-              <div className="text-xs font-medium text-[#5F6368]">
+              <div className="text-sm font-medium text-[#5F6368]">
                 Wholesale Bakery &amp; Supply, Bengaluru
               </div>
-              <div className="mt-1 font-mono text-[11px] text-[#5F6368]">
+              <div className="mt-1 font-mono text-sm text-[#5F6368] break-words">
                 UPI: {challan.bakeryUpiId} · GSTIN / HSN: 1905
               </div>
             </div>
 
-            <div className="text-right space-y-1">
-              <div className="inline-flex items-center rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#1A73E8]">
+            <div className="text-left sm:text-right space-y-1">
+              <div className="inline-flex items-center rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-3 py-0.5 font-mono text-sm font-semibold text-[#1A73E8]">
                 {challan.challanNumber}
               </div>
-              <div className="text-[11px] text-[#5F6368]">
+              <div className="text-sm text-[#5F6368]">
                 Date (IST):{" "}
                 <span className="font-mono font-semibold text-[#202124]">
                   {challan.dateIst}
@@ -191,7 +208,7 @@ export function DeliveryChallanModal({
               </div>
               <div>
                 <span
-                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-sm font-semibold ${
                     paymentStatus === "Paid"
                       ? "bg-[#E6F4EA] text-[#1E8E3E]"
                       : paymentStatus === "Pending Collection"
@@ -208,10 +225,10 @@ export function DeliveryChallanModal({
           {/* Buyer Details & Editable Metadata */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/70 p-3.5">
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#5F6368]">
+              <div className="text-sm font-semibold text-[#5F6368]">
                 Buyer / Retailer
               </div>
-              <div className="mt-1 text-xs font-semibold text-[#202124]">
+              <div className="mt-1 text-sm font-semibold text-[#202124]">
                 {challan.partyName}
               </div>
             </div>
@@ -219,7 +236,7 @@ export function DeliveryChallanModal({
             <div>
               <label
                 htmlFor="challan-phone-input"
-                className="block text-[10px] font-semibold uppercase tracking-wide text-[#5F6368]"
+                className="block text-sm font-semibold text-[#5F6368]"
               >
                 Buyer Phone (WhatsApp)
               </label>
@@ -229,14 +246,14 @@ export function DeliveryChallanModal({
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+91 98450 12345"
-                className="mt-1 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1 font-mono text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
+                className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
               />
             </div>
 
             <div>
               <label
                 htmlFor="challan-term-select"
-                className="block text-[10px] font-semibold uppercase tracking-wide text-[#5F6368]"
+                className="block text-sm font-semibold text-[#5F6368]"
               >
                 Credit Term / Status
               </label>
@@ -251,7 +268,7 @@ export function DeliveryChallanModal({
                       | "Pending Collection"
                   )
                 }
-                className="mt-1 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
+                className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-3 py-1.5 text-sm font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
               >
                 <option value="15-Day Credit">15-Day Credit</option>
                 <option value="Paid">Paid</option>
@@ -262,10 +279,10 @@ export function DeliveryChallanModal({
 
           {/* Challan # Quick Edit (subtle no-print row) */}
           <div className="flex flex-wrap items-center justify-between gap-2 no-print">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <label
                 htmlFor="challan-number-input"
-                className="text-[11px] font-medium text-[#5F6368]"
+                className="text-sm font-medium text-[#5F6368] shrink-0"
               >
                 Challan #:
               </label>
@@ -274,33 +291,48 @@ export function DeliveryChallanModal({
                 type="text"
                 value={challanNumber}
                 onChange={(e) => setChallanNumber(e.target.value)}
-                className="rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                className="min-h-10 min-w-0 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-3 py-1.5 font-mono text-sm font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
               />
             </div>
 
             <button
               type="button"
               onClick={addLine}
-              className="inline-flex items-center gap-1 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-1 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#D2E3FC]/70 cursor-pointer"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[#D2E3FC] bg-[#E8F0FE] px-3.5 py-1.5 text-sm font-semibold text-[#1A73E8] hover:bg-[#D2E3FC]/70 cursor-pointer"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-4 w-4" />
               Add Line Item
             </button>
           </div>
 
+          {/* Expired Stock Block Banner */}
+          {!challanValidation.valid && challanValidation.blockingReason && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-[#FAD2CF] bg-[#FCE8E6] px-3.5 py-3 text-sm text-[#D93025] no-print">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <div className="font-semibold">
+                  Challan Creation Blocked · Expired Stock Excluded
+                </div>
+                <p className="mt-0.5 leading-relaxed">
+                  {challanValidation.blockingReason} Remove or replace expired items with fresh sellable batches to enable printing or WhatsApp sharing.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Itemized GST Table */}
           <div className="rounded-xl border border-[#E8EAED] overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-[#E8EAED] bg-[#F8F9FA] text-[10px] font-semibold uppercase tracking-wide text-[#5F6368]">
-                  <th className="px-3 py-2">Item</th>
-                  <th className="px-2 py-2">HSN</th>
-                  <th className="px-2 py-2">Qty</th>
-                  <th className="px-2 py-2">Rate (₹)</th>
-                  <th className="px-2 py-2">GST %</th>
-                  <th className="px-2 py-2 text-right">Taxable (₹)</th>
-                  <th className="px-3 py-2 text-right">Total (₹)</th>
-                  <th className="px-2 py-2 no-print" />
+                <tr className="border-b border-[#E8EAED] bg-[#F8F9FA] text-sm font-semibold text-[#5F6368]">
+                  <th className="px-3 py-2.5">Item</th>
+                  <th className="px-2 py-2.5">HSN</th>
+                  <th className="px-2 py-2.5">Qty</th>
+                  <th className="px-2 py-2.5">Rate (₹)</th>
+                  <th className="px-2 py-2.5">GST %</th>
+                  <th className="px-2 py-2.5 text-right">Taxable (₹)</th>
+                  <th className="px-3 py-2.5 text-right">Total (₹)</th>
+                  <th className="px-2 py-2.5 no-print" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E8EAED]">
@@ -308,7 +340,7 @@ export function DeliveryChallanModal({
                   const computed = challan.items[idx];
                   return (
                     <tr key={idx} className="bg-[#FFFFFF]">
-                      <td className="px-3 py-2 min-w-[140px]">
+                      <td className="px-3 py-2 min-w-[150px]">
                         <input
                           type="text"
                           value={rawLine.itemName}
@@ -316,13 +348,13 @@ export function DeliveryChallanModal({
                             updateLine(idx, { itemName: e.target.value })
                           }
                           aria-label={`Item ${idx + 1} name`}
-                          className="w-full rounded border border-[#E8EAED] px-2 py-1 text-xs font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
+                          className="w-full min-h-10 rounded border border-[#E8EAED] px-2.5 py-1.5 text-sm font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
                         />
                       </td>
-                      <td className="px-2 py-2 font-mono text-[11px] text-[#5F6368]">
+                      <td className="px-2 py-2 font-mono text-sm text-[#5F6368]">
                         {computed?.hsnCode ?? "1905"}
                       </td>
-                      <td className="px-2 py-2 w-24">
+                      <td className="px-2 py-2 w-28">
                         <div className="flex items-center gap-1">
                           <input
                             type="number"
@@ -334,14 +366,14 @@ export function DeliveryChallanModal({
                               })
                             }
                             aria-label={`Item ${idx + 1} quantity`}
-                            className="w-14 rounded border border-[#E8EAED] px-1.5 py-1 font-mono text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
+                            className="w-16 min-h-10 rounded border border-[#E8EAED] px-2 py-1.5 font-mono text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
                           />
-                          <span className="text-[10px] text-[#5F6368]">
+                          <span className="text-sm text-[#5F6368]">
                             {rawLine.unit}
                           </span>
                         </div>
                       </td>
-                      <td className="px-2 py-2 w-22">
+                      <td className="px-2 py-2 w-24">
                         <input
                           type="number"
                           min={0}
@@ -352,16 +384,16 @@ export function DeliveryChallanModal({
                             })
                           }
                           aria-label={`Item ${idx + 1} rate`}
-                          className="w-16 rounded border border-[#E8EAED] px-1.5 py-1 font-mono text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
+                          className="w-20 min-h-10 rounded border border-[#E8EAED] px-2 py-1.5 font-mono text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
                         />
                       </td>
-                      <td className="px-2 py-2 font-mono text-[11px] text-[#5F6368]">
+                      <td className="px-2 py-2 font-mono text-sm text-[#5F6368]">
                         {computed ? `${computed.gstRatePct}%` : "5%"}
                       </td>
-                      <td className="px-2 py-2 text-right font-mono text-[11px] text-[#202124]">
+                      <td className="px-2 py-2 text-right font-mono text-sm text-[#202124]">
                         ₹{(computed?.taxableAmountInr ?? 0).toFixed(2)}
                       </td>
-                      <td className="px-3 py-2 text-right font-mono text-xs font-semibold text-[#202124]">
+                      <td className="px-3 py-2 text-right font-mono text-sm font-semibold text-[#202124]">
                         ₹{(computed?.lineTotalInr ?? 0).toLocaleString("en-IN")}
                       </td>
                       <td className="px-2 py-2 text-right no-print">
@@ -369,10 +401,10 @@ export function DeliveryChallanModal({
                           type="button"
                           onClick={() => removeLine(idx)}
                           disabled={lines.length <= 1}
-                          className="rounded p-1 text-[#5F6368] hover:bg-[#FCE8E6] hover:text-[#D93025] disabled:opacity-30 cursor-pointer"
+                          className="inline-flex min-h-10 min-w-10 items-center justify-center rounded p-1.5 text-[#5F6368] hover:bg-[#FCE8E6] hover:text-[#D93025] disabled:opacity-30 cursor-pointer"
                           aria-label={`Remove line ${idx + 1}`}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </td>
                     </tr>
@@ -384,10 +416,10 @@ export function DeliveryChallanModal({
 
           {/* Tax Summary & Grand Total */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/70 p-3">
+            <div className="rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/70 p-3.5">
               <label
                 htmlFor="challan-notes-input"
-                className="block text-[10px] font-semibold uppercase tracking-wide text-[#5F6368]"
+                className="block text-sm font-semibold text-[#5F6368]"
               >
                 Dispatch Notes
               </label>
@@ -397,11 +429,11 @@ export function DeliveryChallanModal({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Delivered fresh from morning oven batch"
-                className="mt-1 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
+                className="mt-1.5 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-3 py-1.5 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none print:border-none print:p-0"
               />
             </div>
 
-            <div className="rounded-xl border border-[#D2E3FC] bg-[#E8F0FE]/35 p-3.5 space-y-1.5 text-xs">
+            <div className="rounded-xl border border-[#D2E3FC] bg-[#E8F0FE]/35 p-3.5 space-y-1.5 text-sm">
               <div className="flex items-center justify-between text-[#5F6368]">
                 <span>Taxable Subtotal</span>
                 <span className="font-mono font-medium text-[#202124]">
@@ -420,7 +452,7 @@ export function DeliveryChallanModal({
                   ₹{challan.sgstTotalInr.toFixed(2)}
                 </span>
               </div>
-              <div className="flex items-center justify-between border-t border-[#D2E3FC] pt-1.5 text-sm font-bold text-[#202124]">
+              <div className="flex items-center justify-between border-t border-[#D2E3FC] pt-1.5 text-base font-bold text-[#202124]">
                 <span>Grand Total</span>
                 <span className="font-mono text-[#1A73E8]">
                   ₹{challan.grandTotalInr.toLocaleString("en-IN")}
@@ -434,17 +466,18 @@ export function DeliveryChallanModal({
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E8EAED] bg-[#F8F9FA] px-5 py-3.5 no-print">
           <button
             type="button"
+            disabled={!challanValidation.valid}
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#202124] hover:bg-[#F1F3F4] cursor-pointer"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-sm font-medium text-[#202124] hover:bg-[#F1F3F4] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5 text-[#1E8E3E]" />
+                <Check className="h-4 w-4 text-[#1E8E3E]" />
                 Copied!
               </>
             ) : (
               <>
-                <Copy className="h-3.5 w-3.5 text-[#5F6368]" />
+                <Copy className="h-4 w-4 text-[#5F6368]" />
                 Copy Challan Text
               </>
             )}
@@ -453,22 +486,34 @@ export function DeliveryChallanModal({
           <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
+              disabled={!challanValidation.valid}
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#1A73E8] hover:bg-[#E8F0FE] cursor-pointer"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-4 py-2 text-sm font-semibold text-[#1A73E8] hover:bg-[#E8F0FE] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
-              <Printer className="h-3.5 w-3.5" />
+              <Printer className="h-4 w-4" />
               Print / Save PDF
             </button>
 
-            <a
-              href={challan.whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#187733]"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              Send Challan on WhatsApp
-            </a>
+            {challanValidation.valid ? (
+              <a
+                href={challan.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-sm font-semibold text-white shadow-2xs hover:bg-[#187733]"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Send Challan on WhatsApp
+              </a>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[#D93025]/60 px-4 py-2 text-sm font-semibold text-white opacity-60 cursor-not-allowed"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Blocked · Expired Stock
+              </button>
+            )}
           </div>
         </div>
       </div>

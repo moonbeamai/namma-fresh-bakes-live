@@ -12,6 +12,12 @@
   --google-amber: #e37400;
 }
 
+@media (max-width: 1023.98px) {
+  html {
+    font-size: 17px;
+  }
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

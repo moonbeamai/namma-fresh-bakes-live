@@ -226,30 +226,29 @@ export function WhatsAppNudgeModal({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <h3 className="text-sm font-semibold text-[#202124] truncate">
+                <h3 className="text-base font-semibold text-[#202124]">
                   WhatsApp Khata Nudge
                 </h3>
-                <span className="rounded-full bg-[#E6F4EA] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1E8E3E]">
+                <span className="rounded-full bg-[#E6F4EA] px-2.5 py-0.5 font-mono text-sm font-bold text-[#1E8E3E]">
                   ₹{target.balanceInr.toLocaleString("en-IN")} Due
                 </span>
                 {hasCountdown && (
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      target.daysRemaining! < 0
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-semibold ${target.daysRemaining! < 0
                         ? "bg-[#FCE8E6] text-[#D93025]"
                         : target.daysElapsed! >= 10 || target.daysRemaining! <= 5
-                        ? "bg-[#FEF7E0] text-[#B06000]"
-                        : "bg-[#E8F0FE] text-[#1A73E8]"
-                    }`}
+                          ? "bg-[#FEF7E0] text-[#B06000]"
+                          : "bg-[#E8F0FE] text-[#1A73E8]"
+                      }`}
                   >
-                    <Clock className="h-2.5 w-2.5" />
+                    <Clock className="h-3.5 w-3.5" />
                     {target.daysRemaining! < 0
                       ? `Overdue ${Math.abs(target.daysRemaining!)}d`
                       : `Day ${target.daysElapsed}/${periodDays} • ${target.daysRemaining}d left`}
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[#5F6368] truncate">
+              <p className="text-sm text-[#5F6368]">
                 {target.retailerName}
                 {target.recentItemsSummary
                   ? ` · ${target.recentItemsSummary}`
@@ -262,20 +261,20 @@ export function WhatsAppNudgeModal({
             type="button"
             onClick={onClose}
             aria-label="Close WhatsApp Nudge Modal"
-            className="rounded-full p-1.5 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-full p-2 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-3.5">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
           {/* Language Switcher Pills */}
           <div>
-            <label className="block text-[11px] font-semibold text-[#5F6368] mb-1.5">
+            <label className="block text-sm font-semibold text-[#5F6368] mb-1.5">
               Reminder Language
             </label>
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-1">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-1.5">
               {LANGUAGE_OPTIONS.map((opt) => {
                 const active = language === opt.code;
                 return (
@@ -283,11 +282,10 @@ export function WhatsAppNudgeModal({
                     key={opt.code}
                     type="button"
                     onClick={() => handleLanguageSwitch(opt.code)}
-                    className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-all cursor-pointer truncate ${
-                      active
+                    className={`min-h-10 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-all cursor-pointer ${active
                         ? "bg-[#FFFFFF] text-[#1E8E3E] shadow-2xs ring-1 ring-[#CEEAD6]"
                         : "text-[#5F6368] hover:text-[#202124]"
-                    }`}
+                      }`}
                   >
                     {opt.label}
                   </button>
@@ -300,30 +298,30 @@ export function WhatsAppNudgeModal({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {/* Retailer Phone */}
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label
                   htmlFor="nudge-retailer-phone"
-                  className="text-[11px] font-semibold text-[#5F6368]"
+                  className="text-sm font-semibold text-[#5F6368]"
                 >
                   Retailer WhatsApp Number
                 </label>
                 {contactSavedNotice && (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#1E8E3E]">
-                    <Check className="h-3 w-3" />
+                  <span className="inline-flex items-center gap-0.5 text-sm font-semibold text-[#1E8E3E]">
+                    <Check className="h-3.5 w-3.5" />
                     Saved
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <div className="relative flex-1 min-w-0">
-                  <Phone className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5F6368]" />
+                  <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5F6368]" />
                   <input
                     id="nudge-retailer-phone"
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+91 98450 12345"
-                    className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] pl-8 pr-2.5 py-2 text-xs font-mono text-[#202124] focus:border-[#1E8E3E] focus:outline-none"
+                    className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] pl-9 pr-3 py-2 text-sm font-mono text-[#202124] focus:border-[#1E8E3E] focus:outline-none"
                   />
                 </div>
                 {phoneDirty && (
@@ -331,9 +329,9 @@ export function WhatsAppNudgeModal({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleSavePhone()}
-                    className="inline-flex items-center gap-1 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-2.5 py-2 text-[11px] font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-3 py-2 text-sm font-semibold text-[#1E8E3E] hover:bg-[#1E8E3E] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
                   >
-                    <Save className="h-3 w-3" />
+                    <Save className="h-4 w-4" />
                     Save
                   </button>
                 )}
@@ -342,30 +340,30 @@ export function WhatsAppNudgeModal({
 
             {/* Editable Bakery UPI ID */}
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label
                   htmlFor="nudge-bakery-upi"
-                  className="text-[11px] font-semibold text-[#5F6368]"
+                  className="text-sm font-semibold text-[#5F6368]"
                 >
                   Your Bakery UPI ID
                 </label>
                 {upiSavedNotice && (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#1E8E3E]">
-                    <Check className="h-3 w-3" />
+                  <span className="inline-flex items-center gap-0.5 text-sm font-semibold text-[#1E8E3E]">
+                    <Check className="h-3.5 w-3.5" />
                     Saved
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <div className="relative flex-1 min-w-0">
-                  <IndianRupee className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#1A73E8]" />
+                  <IndianRupee className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#1A73E8]" />
                   <input
                     id="nudge-bakery-upi"
                     type="text"
                     value={bakeryUpiId}
                     onChange={(e) => handleUpiChange(e.target.value)}
                     placeholder="nammafreshbakes@okicici"
-                    className="w-full rounded-xl border border-[#D2E3FC] bg-[#FFFFFF] pl-8 pr-2.5 py-2 text-xs font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                    className="w-full min-h-11 rounded-xl border border-[#D2E3FC] bg-[#FFFFFF] pl-9 pr-3 py-2 text-sm font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                   />
                 </div>
                 {upiDirty && (
@@ -373,9 +371,9 @@ export function WhatsAppNudgeModal({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleSaveUpiId()}
-                    className="inline-flex items-center gap-1 rounded-xl border border-[#D2E3FC] bg-[#E8F0FE] px-2.5 py-2 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-[#D2E3FC] bg-[#E8F0FE] px-3 py-2 text-sm font-semibold text-[#1A73E8] hover:bg-[#1A73E8] hover:text-white transition-colors disabled:opacity-50 cursor-pointer shrink-0"
                   >
-                    <Save className="h-3 w-3" />
+                    <Save className="h-4 w-4" />
                     Save UPI
                   </button>
                 )}
@@ -384,7 +382,7 @@ export function WhatsAppNudgeModal({
           </div>
 
           {!normalizeWhatsAppDigits(phone) && (
-            <p className="text-[10px] text-[#5F6368]">
+            <p className="text-sm text-[#5F6368]">
               No phone number saved — &quot;Open WhatsApp&quot; will let you pick the contact inside WhatsApp.
             </p>
           )}
@@ -393,7 +391,7 @@ export function WhatsAppNudgeModal({
           <div>
             <label
               htmlFor="nudge-message-preview"
-              className="block text-[11px] font-semibold text-[#5F6368] mb-1.5"
+              className="block text-sm font-semibold text-[#5F6368] mb-1.5"
             >
               Editable Message Preview (with 15-Day Window &amp; UPI Link)
             </label>
@@ -402,7 +400,7 @@ export function WhatsAppNudgeModal({
               rows={7}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              className="w-full rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-3 text-xs leading-relaxed text-[#202124] focus:border-[#1E8E3E] focus:bg-[#FFFFFF] focus:outline-none"
+              className="w-full rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-3 text-sm leading-relaxed text-[#202124] focus:border-[#1E8E3E] focus:bg-[#FFFFFF] focus:outline-none"
             />
           </div>
         </div>
@@ -412,7 +410,7 @@ export function WhatsAppNudgeModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-sm font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
           >
             Close
           </button>
@@ -422,20 +420,19 @@ export function WhatsAppNudgeModal({
               <button
                 type="button"
                 onClick={() => void handleCopyUpiLink()}
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                  copiedUpi
+                className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3.5 py-2 text-sm font-semibold transition-colors cursor-pointer ${copiedUpi
                     ? "border-[#CEEAD6] bg-[#E6F4EA] text-[#1E8E3E]"
                     : "border-[#D2E3FC] bg-[#E8F0FE] text-[#1A73E8] hover:bg-[#D2E3FC]/70"
-                }`}
+                  }`}
               >
                 {copiedUpi ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-[#1E8E3E]" />
+                    <Check className="h-4 w-4 text-[#1E8E3E]" />
                     UPI Copied!
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy className="h-4 w-4" />
                     Copy UPI Link
                   </>
                 )}
@@ -445,20 +442,19 @@ export function WhatsAppNudgeModal({
             <button
               type="button"
               onClick={() => void handleCopyMessage()}
-              className={`inline-flex items-center gap-1 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                copiedMessage
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-4 py-2 text-sm font-semibold transition-colors cursor-pointer ${copiedMessage
                   ? "border-[#CEEAD6] bg-[#E6F4EA] text-[#1E8E3E]"
                   : "border-[#E8EAED] bg-[#FFFFFF] text-[#202124] hover:bg-[#F1F3F4]"
-              }`}
+                }`}
             >
               {copiedMessage ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-[#1E8E3E]" />
+                  <Check className="h-4 w-4 text-[#1E8E3E]" />
                   Copied!
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5 text-[#5F6368]" />
+                  <Copy className="h-4 w-4 text-[#5F6368]" />
                   Copy Message
                 </>
               )}
@@ -467,9 +463,9 @@ export function WhatsAppNudgeModal({
             <button
               type="button"
               onClick={handleOpenWhatsApp}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#187734] cursor-pointer"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-sm font-semibold text-white shadow-2xs hover:bg-[#187734] cursor-pointer"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-4 w-4" />
               Open WhatsApp
             </button>
           </div>

@@ -10,6 +10,8 @@ import {
 } from "@/lib/whatsappNudge";
 import {
   computeDailyProfitAndCashflowPulse,
+  formatIstBusinessDate,
+  formatIstHeaderClock,
   getIstDateKey,
   type DailyProfitAndCashflowPulse,
   type DailyWorkingCapitalSnapshot,
@@ -32,10 +34,15 @@ import {
 } from "@/lib/creditReminders";
 import {
   calculateBatchIngredients,
+  computeBakedProductStock,
   estimateBatchUnitCost,
   findBakeryRecipe,
   getDefaultShelfLifeHours,
+  isBatchExpired,
   roundQty3,
+  validateDeliveryChallanItems,
+  type BakedProductBatch,
+  type BakedStockBreakdown,
   type BatchIngredientCalculationLine,
   type BatchIngredientsResult,
   type BatchUnitCostEstimate,
@@ -53,13 +60,20 @@ export {
   buildWhatsAppKhataNudge,
   calculateBatchIngredients,
   computeAllCreditReminders,
+  computeBakedProductStock,
   computeCreditCountdown,
   computeDailyProfitAndCashflowPulse,
   computeGstAndAccountantSummary,
   DEFAULT_BAKERY_UPI_ID,
   DEFAULT_CREDIT_PERIOD_DAYS,
   estimateBatchUnitCost,
+  formatIstBusinessDate,
+  formatIstHeaderClock,
+  getIstDateKey,
+  validateDeliveryChallanItems,
   type AllCreditRemindersSummary,
+  type BakedProductBatch,
+  type BakedStockBreakdown,
   type BatchIngredientCalculationLine,
   type BatchIngredientsResult,
   type BatchUnitCostEstimate,
@@ -101,6 +115,12 @@ export interface BakedProductItem {
   batch_trigger_threshold: number;
   shelfLifeHours?: number;
   lastBakedAt?: string;
+  expiryDate?: string;
+  expiresAt?: string;
+  status?: string;
+  expired?: boolean;
+  isExpired?: boolean;
+  batches?: BakedProductBatch[];
 }
 
 export type WastageDisposition = "wastage_spoiled" | "clearance_discount";
@@ -310,6 +330,11 @@ export interface UndoRecord {
   supplier_created_new?: boolean;
   bill_created_new?: boolean;
   movement_ids?: string[];
+  prev_batches?: BakedProductBatch[];
+  prev_last_baked_at?: string;
+  prev_expired?: boolean;
+  prev_status?: string;
+  prev_expiry_date?: string;
 }
 
 export interface BakeryDatabase {
@@ -1210,8 +1235,268 @@ function findAllByName<T extends { name: string }>(items: T[], query: string): T
   });
 }
 
+function resolveBatchQty(batch: BakedProductBatch): number {
+  const num = Number(batch.quantity ?? batch.qty ?? batch.qty_in_stock ?? 0);
+  return Number.isFinite(num) && num > 0 ? roundQty3(num) : 0;
+}
+
+function setBatchQty(batch: BakedProductBatch, qty: number): BakedProductBatch {
+  const rounded = Math.max(0, roundQty3(qty));
+  const out: BakedProductBatch = { ...batch, quantity: rounded };
+  if ("qty" in out) out.qty = rounded;
+  if ("qty_in_stock" in out) out.qty_in_stock = rounded;
+  return out;
+}
+
+function cloneBatches(batches?: BakedProductBatch[]): BakedProductBatch[] | undefined {
+  if (!Array.isArray(batches)) return undefined;
+  return batches.map((b) => ({ ...b }));
+}
+
+function snapshotItemBatches(item: BakedProductItem, nowMs: number): BakedProductBatch[] {
+  const shelfLife =
+    item.shelfLifeHours && item.shelfLifeHours > 0
+      ? item.shelfLifeHours
+      : getDefaultShelfLifeHours(item.name);
+
+  if (Array.isArray(item.batches) && item.batches.length > 0) {
+    return item.batches
+      .filter((b) => resolveBatchQty(b) > 0)
+      .map((b) => {
+        const expired = isBatchExpired(b, item.name, nowMs, shelfLife);
+        return {
+          ...b,
+          quantity: resolveBatchQty(b),
+          ...(expired ? { expired: true, status: "expired" } : {}),
+        };
+      });
+  }
+
+  if (item.qty_in_stock > 0) {
+    const stock = computeBakedProductStock(item, nowMs);
+    const bakedMs = item.lastBakedAt ? new Date(item.lastBakedAt).getTime() : NaN;
+    const computedExpiresAt =
+      item.expiresAt ??
+      (!Number.isNaN(bakedMs)
+        ? new Date(bakedMs + shelfLife * 3600000).toISOString()
+        : undefined);
+    const computedExpiryDate =
+      item.expiryDate ??
+      (computedExpiresAt ? getIstDateKey(computedExpiresAt) : undefined);
+
+    return [
+      {
+        batchId: `legacy_${item.item_id}`,
+        quantity: roundQty3(item.qty_in_stock),
+        ...(item.lastBakedAt ? { bakedAt: item.lastBakedAt } : {}),
+        ...(computedExpiresAt ? { expiresAt: computedExpiresAt } : {}),
+        ...(computedExpiryDate ? { expiryDate: computedExpiryDate } : {}),
+        shelfLifeHours: shelfLife,
+        status: stock.isFullyExpired ? "expired" : item.status ?? "fresh",
+        expired: stock.isFullyExpired,
+      },
+    ];
+  }
+
+  return [];
+}
+
+function appendFreshBatchToItem(
+  item: BakedProductItem,
+  qty: number,
+  nowIso: string
+): BakedProductItem {
+  const nowMs = new Date(nowIso).getTime();
+  const shelfLife =
+    item.shelfLifeHours && item.shelfLifeHours > 0
+      ? item.shelfLifeHours
+      : getDefaultShelfLifeHours(item.name);
+  const expiresAtIso = new Date(nowMs + shelfLife * 3600000).toISOString();
+  const expiryDateIst = getIstDateKey(expiresAtIso);
+
+  const existingStock = computeBakedProductStock(item, nowMs);
+  const newBatch: BakedProductBatch = {
+    batchId: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    quantity: roundQty3(qty),
+    bakedAt: nowIso,
+    expiresAt: expiresAtIso,
+    expiryDate: expiryDateIst,
+    shelfLifeHours: shelfLife,
+    status: "fresh",
+    expired: false,
+  };
+
+  if (existingStock.hasExpiredStock || (Array.isArray(item.batches) && item.batches.length > 0)) {
+    const preserved = snapshotItemBatches(item, nowMs);
+    const updatedBatches = [...preserved, newBatch];
+    return {
+      ...item,
+      qty_in_stock: roundQty3(item.qty_in_stock + qty),
+      shelfLifeHours: shelfLife,
+      lastBakedAt: nowIso,
+      batches: updatedBatches,
+      expired: false,
+      isExpired: false,
+      status: existingStock.hasExpiredStock ? "partial_expired" : "fresh",
+      expiryDate: expiryDateIst,
+    };
+  }
+
+  return {
+    ...item,
+    qty_in_stock: roundQty3(item.qty_in_stock + qty),
+    shelfLifeHours: shelfLife,
+    lastBakedAt: nowIso,
+    expiryDate: expiryDateIst,
+    status: "fresh",
+    expired: false,
+    isExpired: false,
+  };
+}
+
+function deductSellableStockFromItem(
+  item: BakedProductItem,
+  qty: number,
+  nowMs: number
+): BakedProductItem {
+  const nextQty = Math.max(0, roundQty3(item.qty_in_stock - qty));
+  if (!Array.isArray(item.batches) || item.batches.length === 0) {
+    return {
+      ...item,
+      qty_in_stock: nextQty,
+    };
+  }
+
+  const shelfLife =
+    item.shelfLifeHours && item.shelfLifeHours > 0
+      ? item.shelfLifeHours
+      : getDefaultShelfLifeHours(item.name);
+  let remainingToDeduct = qty;
+  const nextBatches: BakedProductBatch[] = [];
+
+  for (const batch of item.batches) {
+    const bQty = resolveBatchQty(batch);
+    if (bQty <= 0) continue;
+
+    if (
+      remainingToDeduct > 0 &&
+      !isBatchExpired(batch, item.name, nowMs, shelfLife)
+    ) {
+      const take = Math.min(bQty, remainingToDeduct);
+      remainingToDeduct = roundQty3(remainingToDeduct - take);
+      const leftover = roundQty3(bQty - take);
+      if (leftover > 0) {
+        nextBatches.push(setBatchQty(batch, leftover));
+      }
+    } else {
+      nextBatches.push(batch);
+    }
+  }
+
+  return {
+    ...item,
+    qty_in_stock: nextQty,
+    batches: nextBatches,
+  };
+}
+
+function deductCloseoutStockFromItem(
+  item: BakedProductItem,
+  qty: number,
+  nowMs: number
+): BakedProductItem {
+  const nextQty = Math.max(0, roundQty3(item.qty_in_stock - qty));
+  if (!Array.isArray(item.batches) || item.batches.length === 0) {
+    const stockAfter: BakedProductItem = {
+      ...item,
+      qty_in_stock: nextQty,
+    };
+    if (nextQty <= 0) {
+      stockAfter.expired = false;
+      stockAfter.isExpired = false;
+      stockAfter.status = "fresh";
+    }
+    return stockAfter;
+  }
+
+  const shelfLife =
+    item.shelfLifeHours && item.shelfLifeHours > 0
+      ? item.shelfLifeHours
+      : getDefaultShelfLifeHours(item.name);
+
+  let remainingToDeduct = qty;
+  const expiredIndices = new Set<number>();
+  item.batches.forEach((b, idx) => {
+    if (resolveBatchQty(b) > 0 && isBatchExpired(b, item.name, nowMs, shelfLife)) {
+      expiredIndices.add(idx);
+    }
+  });
+
+  const working = item.batches.map((b) => ({ ...b }));
+
+  // Pass 1: Close out expired batches first
+  for (let i = 0; i < working.length && remainingToDeduct > 0; i += 1) {
+    if (!expiredIndices.has(i)) continue;
+    const bQty = resolveBatchQty(working[i]);
+    if (bQty <= 0) continue;
+    const take = Math.min(bQty, remainingToDeduct);
+    remainingToDeduct = roundQty3(remainingToDeduct - take);
+    working[i] = setBatchQty(working[i], bQty - take);
+  }
+
+  // Pass 2: Any remaining closeout quantity comes from fresh batches
+  for (let i = 0; i < working.length && remainingToDeduct > 0; i += 1) {
+    const bQty = resolveBatchQty(working[i]);
+    if (bQty <= 0) continue;
+    const take = Math.min(bQty, remainingToDeduct);
+    remainingToDeduct = roundQty3(remainingToDeduct - take);
+    working[i] = setBatchQty(working[i], bQty - take);
+  }
+
+  const surviving = working.filter((b) => resolveBatchQty(b) > 0);
+  const survivingFresh = surviving.find(
+    (b) => !isBatchExpired(b, item.name, nowMs, shelfLife)
+  );
+  const anyExpiredLeft = surviving.some((b) =>
+    isBatchExpired(b, item.name, nowMs, shelfLife)
+  );
+
+  return {
+    ...item,
+    qty_in_stock: nextQty,
+    batches: surviving,
+    ...(survivingFresh?.bakedAt ? { lastBakedAt: survivingFresh.bakedAt } : {}),
+    ...(survivingFresh?.expiryDate ? { expiryDate: survivingFresh.expiryDate } : {}),
+    ...(!anyExpiredLeft
+      ? { expired: false, isExpired: false, status: "fresh" }
+      : {}),
+  };
+}
+
+function buildBakedStockUpdatePayload(updated: BakedProductItem): Record<string, unknown> {
+  return {
+    qty_in_stock: updated.qty_in_stock,
+    ...(updated.shelfLifeHours !== undefined
+      ? { shelfLifeHours: updated.shelfLifeHours }
+      : {}),
+    ...(updated.lastBakedAt !== undefined
+      ? { lastBakedAt: updated.lastBakedAt }
+      : {}),
+    ...(updated.expiryDate !== undefined
+      ? { expiryDate: updated.expiryDate }
+      : {}),
+    ...(updated.status !== undefined ? { status: updated.status } : {}),
+    ...(updated.expired !== undefined ? { expired: updated.expired } : {}),
+    ...(updated.isExpired !== undefined
+      ? { isExpired: updated.isExpired }
+      : {}),
+    ...(updated.batches !== undefined ? { batches: updated.batches } : {}),
+  };
+}
+
 export async function getInventoryStatus(itemName?: string) {
   const db = await getBakeryState();
+  const nowMs = Date.now();
 
   const rawItems = db.raw_materials.map((item) => ({
     item_id: item.item_id,
@@ -1219,27 +1504,56 @@ export async function getInventoryStatus(itemName?: string) {
     category: "raw_material" as const,
     unit: item.unit,
     qty_in_stock: item.qty_in_stock,
+    sellableQuantity: item.qty_in_stock,
+    expiredQuantity: 0,
     purchase_cost_inr: item.purchase_cost_inr,
     low_stock_threshold: item.low_stock_threshold,
     preferred_supplier: item.preferred_supplier,
     needs_reorder: item.qty_in_stock <= item.low_stock_threshold,
   }));
 
-  const bakedItems = db.baked_products.map((item) => ({
-    item_id: item.item_id,
-    name: item.name,
-    category: "baked_product" as const,
-    unit: item.unit,
-    qty_in_stock: item.qty_in_stock,
-    selling_price_inr: item.selling_price_inr,
-    batch_trigger_threshold: item.batch_trigger_threshold,
-    bake_batch_recommended: item.qty_in_stock <= item.batch_trigger_threshold,
-  }));
+  const bakedItems = db.baked_products.map((item) => {
+    const stock = computeBakedProductStock(item, nowMs);
+    const statusNote = stock.hasExpiredStock
+      ? `${stock.sellableQuantity} sellable units; ${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout`
+      : `${stock.sellableQuantity} sellable units (fresh & ready to sell)`;
+
+    return {
+      item_id: item.item_id,
+      name: item.name,
+      category: "baked_product" as const,
+      unit: item.unit,
+      qty_in_stock: stock.sellableQuantity,
+      sellableQuantity: stock.sellableQuantity,
+      expiredQuantity: stock.expiredQuantity,
+      total_qty_in_stock: stock.totalQuantity,
+      ready_to_sell: stock.isReadyToSell,
+      has_expired_stock: stock.hasExpiredStock,
+      is_expired: stock.isFullyExpired,
+      closeout_notice: stock.closeoutNotice,
+      status_note: statusNote,
+      selling_price_inr: item.selling_price_inr,
+      batch_trigger_threshold: item.batch_trigger_threshold,
+      bake_batch_recommended:
+        stock.sellableQuantity <= item.batch_trigger_threshold,
+      shelf_life_hours: stock.freshness.shelfLifeHours,
+      last_baked_at: item.lastBakedAt ?? null,
+    };
+  });
 
   const allItems = [...rawItems, ...bakedItems];
   const query = itemName?.trim() ?? "";
 
+  const buildExpiredAlerts = (list: typeof bakedItems) =>
+    list
+      .filter((i) => i.expiredQuantity > 0)
+      .map(
+        (i) =>
+          `${i.name}: ${i.sellableQuantity} sellable units (${i.expiredQuantity} expired units awaiting Day-End Wastage Closeout).`
+      );
+
   if (!query) {
+    const expiredAlerts = buildExpiredAlerts(bakedItems);
     return {
       matched: true,
       query: null,
@@ -1247,16 +1561,34 @@ export async function getInventoryStatus(itemName?: string) {
       raw_materials: rawItems,
       baked_products: bakedItems,
       items: allItems,
+      expired_alerts: expiredAlerts,
+      ...(expiredAlerts.length > 0
+        ? { spoken_inventory_note: expiredAlerts.join(" ") }
+        : {}),
       state: db,
     };
   }
 
   const matchedItems = findAllByName(allItems, query);
+  const matchedBakedAlerts = matchedItems
+    .filter(
+      (i): i is (typeof bakedItems)[number] =>
+        i.category === "baked_product" && i.expiredQuantity > 0
+    )
+    .map(
+      (i) =>
+        `${i.name}: ${i.sellableQuantity} sellable units (${i.expiredQuantity} expired units awaiting Day-End Wastage Closeout).`
+    );
+
   return {
     matched: matchedItems.length > 0,
     query,
     count: matchedItems.length,
     items: matchedItems,
+    expired_alerts: matchedBakedAlerts,
+    ...(matchedBakedAlerts.length > 0
+      ? { spoken_inventory_note: matchedBakedAlerts.join(" ") }
+      : {}),
     ...(matchedItems.length === 0
       ? { available_items: allItems.map((i) => i.name) }
       : {}),
@@ -1458,11 +1790,15 @@ function evaluateStockAndCredit(
   const amountInr = Math.round(item.selling_price_inr * qty);
   const overdueDays = computeOverdueDays(buyer.oldest_unpaid_date, buyer.current_balance_inr);
   const projectedBalance = buyer.current_balance_inr + amountInr;
+  const stock = computeBakedProductStock(item);
 
-  if (item.qty_in_stock < qty) {
+  if (stock.sellableQuantity < qty) {
+    const expiredDetail = stock.hasExpiredStock
+      ? `Blocked: ${item.name} has ${stock.sellableQuantity} sellable units (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout). Cannot sell expired stock.`
+      : `Insufficient stock for ${item.name}: requested ${qty} ${item.unit}, only ${stock.sellableQuantity} sellable units available.`;
     return {
       status: "BLOCKED",
-      reason: `Insufficient stock for ${item.name}: requested ${qty} ${item.unit}, only ${item.qty_in_stock} ${item.unit} available.`,
+      reason: expiredDetail,
       buyer_name: buyer.name,
       item_name: item.name,
       qty,
@@ -1473,7 +1809,7 @@ function evaluateStockAndCredit(
       projected_balance_inr: projectedBalance,
       credit_limit_inr: buyer.credit_limit_inr,
       overdue_days: overdueDays,
-      stock_available: item.qty_in_stock,
+      stock_available: stock.sellableQuantity,
     };
   }
 
@@ -1491,7 +1827,7 @@ function evaluateStockAndCredit(
       projected_balance_inr: projectedBalance,
       credit_limit_inr: buyer.credit_limit_inr,
       overdue_days: overdueDays,
-      stock_available: item.qty_in_stock,
+      stock_available: stock.sellableQuantity,
     };
   }
 
@@ -1509,7 +1845,7 @@ function evaluateStockAndCredit(
       projected_balance_inr: projectedBalance,
       credit_limit_inr: buyer.credit_limit_inr,
       overdue_days: overdueDays,
-      stock_available: item.qty_in_stock,
+      stock_available: stock.sellableQuantity,
     };
   }
 
@@ -1525,7 +1861,7 @@ function evaluateStockAndCredit(
     projected_balance_inr: projectedBalance,
     credit_limit_inr: buyer.credit_limit_inr,
     overdue_days: overdueDays,
-    stock_available: item.qty_in_stock,
+    stock_available: stock.sellableQuantity,
   };
 }
 
@@ -1553,9 +1889,13 @@ function applyCreditSaleMutation(
   if (!Number.isFinite(qty) || qty <= 0) {
     throw new Error(`Quantity must be greater than zero.`);
   }
-  if (item.qty_in_stock < qty) {
+  const nowMs = Date.now();
+  const stock = computeBakedProductStock(item, nowMs);
+  if (stock.sellableQuantity < qty) {
     throw new Error(
-      `Insufficient stock for ${item.name}: requested ${qty} ${item.unit}, available ${item.qty_in_stock} ${item.unit}.`
+      stock.hasExpiredStock
+        ? `Blocked: ${item.name} has ${stock.sellableQuantity} sellable units (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout). Cannot create sales from expired stock.`
+        : `Insufficient stock for ${item.name}: requested ${qty} ${item.unit}, available ${stock.sellableQuantity} sellable units.`
     );
   }
 
@@ -1567,9 +1907,10 @@ function applyCreditSaleMutation(
   }
 
   const amountInr = Math.round(item.selling_price_inr * qty);
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(nowMs).toISOString();
   const prevOldestDate = buyer.oldest_unpaid_date;
   const prevCreditStartDate = buyer.creditStartDate;
+  const prevBatches = cloneBatches(item.batches) ?? [];
 
   if (buyer.current_balance_inr <= 0 || !buyer.creditStartDate) {
     buyer.oldest_unpaid_date = nowIso;
@@ -1578,7 +1919,8 @@ function applyCreditSaleMutation(
   buyer.creditPeriodDays =
     buyer.creditPeriodDays ?? buyer.credit_cycle_days ?? DEFAULT_CREDIT_PERIOD_DAYS;
   buyer.current_balance_inr += amountInr;
-  item.qty_in_stock -= qty;
+  const updatedItem = deductSellableStockFromItem(item, qty, nowMs);
+  Object.assign(item, updatedItem);
 
   const entry: KhataEntry = {
     txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1618,6 +1960,7 @@ function applyCreditSaleMutation(
     amount_inr: amountInr,
     prev_oldest_unpaid_date: prevOldestDate,
     prev_credit_start_date: prevCreditStartDate,
+    ...(prevBatches.length > 0 ? { prev_batches: prevBatches } : {}),
     movement_ids: [movement.id],
   };
 
@@ -1664,17 +2007,23 @@ export async function commitCreditSale(
         if (!freshBuyer || !freshItem) {
           throw new Error("Target retailer or baked product not found in Firestore.");
         }
-        if (freshItem.qty_in_stock < qty) {
+        const txNowMs = Date.now();
+        const freshStock = computeBakedProductStock(freshItem, txNowMs);
+        if (freshStock.sellableQuantity < qty) {
           throw new Error(
-            `Insufficient stock for ${freshItem.name}: requested ${qty} ${freshItem.unit}, available ${freshItem.qty_in_stock} ${freshItem.unit}.`
+            freshStock.hasExpiredStock
+              ? `Blocked: ${freshItem.name} has ${freshStock.sellableQuantity} sellable units (${freshStock.expiredQuantity} expired units awaiting Day-End Wastage Closeout). Cannot sell expired stock.`
+              : `Insufficient stock for ${freshItem.name}: requested ${qty} ${freshItem.unit}, available ${freshStock.sellableQuantity} sellable units.`
           );
         }
 
         const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+        const updatedItem = deductSellableStockFromItem(freshItem, qty, txNowMs);
         const updatedUndo: UndoRecord = {
           ...undoRecord,
           prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date,
           prev_credit_start_date: freshBuyer.creditStartDate ?? "",
+          ...(freshItem.batches ? { prev_batches: cloneBatches(freshItem.batches) } : {}),
         };
         const shouldResetStart =
           freshBuyer.current_balance_inr <= 0 || !freshBuyer.creditStartDate;
@@ -1693,9 +2042,7 @@ export async function commitCreditSale(
               ? entry.created_at
               : freshBuyer.oldest_unpaid_date,
         });
-        tx.update(itemRef, {
-          qty_in_stock: freshItem.qty_in_stock - qty,
-        });
+        tx.update(itemRef, buildBakedStockUpdatePayload(updatedItem));
         tx.set(khataRef, { ...entry });
         tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
           ...movement,
@@ -1831,13 +2178,18 @@ export async function resolveApprovalRequest(
         if (!freshBuyer || !freshItem) {
           throw new Error("Target retailer or baked product not found in Firestore.");
         }
-        if (freshItem.qty_in_stock < req.qty) {
+        const txNowMs = Date.now();
+        const freshStock = computeBakedProductStock(freshItem, txNowMs);
+        if (freshStock.sellableQuantity < req.qty) {
           throw new Error(
-            `Insufficient stock for ${freshItem.name}: requested ${req.qty} ${freshItem.unit}, available ${freshItem.qty_in_stock} ${freshItem.unit}.`
+            freshStock.hasExpiredStock
+              ? `Blocked: ${freshItem.name} has ${freshStock.sellableQuantity} sellable units (${freshStock.expiredQuantity} expired units awaiting Day-End Wastage Closeout). Cannot approve sale from expired stock.`
+              : `Insufficient stock for ${freshItem.name}: requested ${req.qty} ${freshItem.unit}, available ${freshStock.sellableQuantity} sellable units.`
           );
         }
 
         const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
+        const updatedItem = deductSellableStockFromItem(freshItem, req.qty, txNowMs);
         const shouldResetStart =
           freshBuyer.current_balance_inr <= 0 || !freshBuyer.creditStartDate;
         tx.update(reqRef, { status: "approved" });
@@ -1855,9 +2207,7 @@ export async function resolveApprovalRequest(
               ? entry.created_at
               : freshBuyer.oldest_unpaid_date,
         });
-        tx.update(itemRef, {
-          qty_in_stock: freshItem.qty_in_stock - req.qty,
-        });
+        tx.update(itemRef, buildBakedStockUpdatePayload(updatedItem));
         tx.set(khataRef, { ...entry });
         tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
           ...movement,
@@ -1869,6 +2219,7 @@ export async function resolveApprovalRequest(
               ...undoRecord,
               prev_oldest_unpaid_date: freshBuyer.oldest_unpaid_date,
               prev_credit_start_date: freshBuyer.creditStartDate ?? "",
+              ...(freshItem.batches ? { prev_batches: cloneBatches(freshItem.batches) } : {}),
             },
           ],
         });
@@ -2071,8 +2422,10 @@ export async function logStockOrPayment(
       if (!bakedItem) {
         throw new Error(`Baked product "${itemOrMode}" not found.`);
       }
+      const nowIso = new Date().toISOString();
       const batchValueInr = Math.round(bakedItem.selling_price_inr * qtyOrAmount);
       const movement = createStockMovementRecord({
+        timestamp: nowIso,
         category: "baked_product",
         direction: "IN",
         channel: "Manual Adjustment",
@@ -2082,14 +2435,6 @@ export async function logStockOrPayment(
         unit: bakedItem.unit,
         amountInr: batchValueInr,
       });
-      const undoRecord: UndoRecord = {
-        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "baked_batch_in",
-        summary: `Reversed fresh batch +${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
-        item_id: bakedItem.item_id,
-        qty: qtyOrAmount,
-        movement_ids: [movement.id],
-      };
 
       if (fsDb) {
         let newQty = bakedItem.qty_in_stock + qtyOrAmount;
@@ -2101,9 +2446,23 @@ export async function logStockOrPayment(
           if (!freshItem) {
             throw new Error(`Baked product "${bakedItem.name}" missing in Firestore.`);
           }
-          newQty = freshItem.qty_in_stock + qtyOrAmount;
+          const updatedItem = appendFreshBatchToItem(freshItem, qtyOrAmount, nowIso);
+          newQty = updatedItem.qty_in_stock;
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "baked_batch_in",
+            summary: `Reversed fresh batch +${qtyOrAmount} ${freshItem.unit} ${freshItem.name}`,
+            item_id: freshItem.item_id,
+            qty: qtyOrAmount,
+            prev_batches: cloneBatches(freshItem.batches) ?? [],
+            prev_last_baked_at: freshItem.lastBakedAt ?? "",
+            ...(freshItem.expired !== undefined ? { prev_expired: freshItem.expired } : {}),
+            ...(freshItem.status !== undefined ? { prev_status: freshItem.status } : {}),
+            ...(freshItem.expiryDate !== undefined ? { prev_expiry_date: freshItem.expiryDate } : {}),
+            movement_ids: [movement.id],
+          };
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
-          tx.update(itemRef, { qty_in_stock: newQty });
+          tx.update(itemRef, buildBakedStockUpdatePayload(updatedItem));
           tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
             ...movement,
           });
@@ -2122,7 +2481,21 @@ export async function logStockOrPayment(
         };
       }
 
-      bakedItem.qty_in_stock += qtyOrAmount;
+      const undoRecord: UndoRecord = {
+        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "baked_batch_in",
+        summary: `Reversed fresh batch +${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
+        item_id: bakedItem.item_id,
+        qty: qtyOrAmount,
+        prev_batches: cloneBatches(bakedItem.batches) ?? [],
+        prev_last_baked_at: bakedItem.lastBakedAt ?? "",
+        ...(bakedItem.expired !== undefined ? { prev_expired: bakedItem.expired } : {}),
+        ...(bakedItem.status !== undefined ? { prev_status: bakedItem.status } : {}),
+        ...(bakedItem.expiryDate !== undefined ? { prev_expiry_date: bakedItem.expiryDate } : {}),
+        movement_ids: [movement.id],
+      };
+      const updatedItem = appendFreshBatchToItem(bakedItem, qtyOrAmount, nowIso);
+      Object.assign(bakedItem, updatedItem);
       db.stock_movements = db.stock_movements ?? [];
       db.stock_movements.unshift(movement);
       db.undo_stack.push(undoRecord);
@@ -2143,15 +2516,19 @@ export async function logStockOrPayment(
       if (!bakedItem) {
         throw new Error(`Baked product "${itemOrMode}" not found.`);
       }
-      if (bakedItem.qty_in_stock < qtyOrAmount) {
+      const nowMs = Date.now();
+      const stock = computeBakedProductStock(bakedItem, nowMs);
+      if (stock.sellableQuantity < qtyOrAmount) {
         throw new Error(
-          `Insufficient stock for ${bakedItem.name}: requested ${qtyOrAmount} ${bakedItem.unit}, available ${bakedItem.qty_in_stock} ${bakedItem.unit}.`
+          stock.hasExpiredStock
+            ? `Blocked: ${bakedItem.name} has ${stock.sellableQuantity} sellable units (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout). Cannot sell expired stock.`
+            : `Insufficient stock for ${bakedItem.name}: requested ${qtyOrAmount} ${bakedItem.unit}, available ${stock.sellableQuantity} sellable units.`
         );
       }
 
       const resolvedParty = partyName?.trim() || "Walk-in Counter";
       const amountInr = Math.round(bakedItem.selling_price_inr * qtyOrAmount);
-      const nowIso = new Date().toISOString();
+      const nowIso = new Date(nowMs).toISOString();
       const entry: KhataEntry = {
         txn_id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         direction: "in",
@@ -2174,19 +2551,9 @@ export async function logStockOrPayment(
         unit: bakedItem.unit,
         amountInr,
       });
-      const undoRecord: UndoRecord = {
-        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "counter_sale",
-        summary: `Reversed counter sale ${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
-        txn_id: entry.txn_id,
-        item_id: bakedItem.item_id,
-        qty: qtyOrAmount,
-        amount_inr: amountInr,
-        movement_ids: [movement.id],
-      };
 
       if (fsDb) {
-        let newQty = bakedItem.qty_in_stock - qtyOrAmount;
+        let newQty = Math.max(0, roundQty3(bakedItem.qty_in_stock - qtyOrAmount));
         await fsDb.runTransaction(async (tx) => {
           const itemRef = fsDb.collection(COLLECTIONS.baked_products).doc(bakedItem.item_id);
           const undoRef = fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID);
@@ -2195,14 +2562,30 @@ export async function logStockOrPayment(
           if (!freshItem) {
             throw new Error(`Baked product "${bakedItem.name}" missing in Firestore.`);
           }
-          if (freshItem.qty_in_stock < qtyOrAmount) {
+          const txNowMs = Date.now();
+          const freshStock = computeBakedProductStock(freshItem, txNowMs);
+          if (freshStock.sellableQuantity < qtyOrAmount) {
             throw new Error(
-              `Insufficient stock for ${freshItem.name}: requested ${qtyOrAmount} ${freshItem.unit}, available ${freshItem.qty_in_stock} ${freshItem.unit}.`
+              freshStock.hasExpiredStock
+                ? `Blocked: ${freshItem.name} has ${freshStock.sellableQuantity} sellable units (${freshStock.expiredQuantity} expired units awaiting Day-End Wastage Closeout). Cannot sell expired stock.`
+                : `Insufficient stock for ${freshItem.name}: requested ${qtyOrAmount} ${freshItem.unit}, available ${freshStock.sellableQuantity} sellable units.`
             );
           }
-          newQty = freshItem.qty_in_stock - qtyOrAmount;
+          const updatedItem = deductSellableStockFromItem(freshItem, qtyOrAmount, txNowMs);
+          newQty = updatedItem.qty_in_stock;
+          const undoRecord: UndoRecord = {
+            undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: "counter_sale",
+            summary: `Reversed counter sale ${qtyOrAmount} ${freshItem.unit} ${freshItem.name}`,
+            txn_id: entry.txn_id,
+            item_id: freshItem.item_id,
+            qty: qtyOrAmount,
+            amount_inr: amountInr,
+            ...(freshItem.batches ? { prev_batches: cloneBatches(freshItem.batches) } : {}),
+            movement_ids: [movement.id],
+          };
           const existingUndo = (undoSnap.data() as { records?: UndoRecord[] } | undefined)?.records ?? [];
-          tx.update(itemRef, { qty_in_stock: newQty });
+          tx.update(itemRef, buildBakedStockUpdatePayload(updatedItem));
           tx.set(fsDb.collection(COLLECTIONS.khata_entries).doc(entry.txn_id), { ...entry });
           tx.set(fsDb.collection(COLLECTIONS.stock_movements).doc(movement.id), {
             ...movement,
@@ -2224,7 +2607,19 @@ export async function logStockOrPayment(
         };
       }
 
-      bakedItem.qty_in_stock -= qtyOrAmount;
+      const undoRecord: UndoRecord = {
+        undo_id: `undo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "counter_sale",
+        summary: `Reversed counter sale ${qtyOrAmount} ${bakedItem.unit} ${bakedItem.name}`,
+        txn_id: entry.txn_id,
+        item_id: bakedItem.item_id,
+        qty: qtyOrAmount,
+        amount_inr: amountInr,
+        ...(bakedItem.batches ? { prev_batches: cloneBatches(bakedItem.batches) } : {}),
+        movement_ids: [movement.id],
+      };
+      const updatedItem = deductSellableStockFromItem(bakedItem, qtyOrAmount, nowMs);
+      Object.assign(bakedItem, updatedItem);
       db.khata_entries.push(entry);
       db.stock_movements = db.stock_movements ?? [];
       db.stock_movements.unshift(movement);
@@ -2709,6 +3104,47 @@ export async function logOrCheckUtilityBill(
   });
 }
 
+function buildUndoBakedRestoreFields(
+  record: UndoRecord,
+  nextQtyInStock: number
+): Record<string, unknown> {
+  return {
+    qty_in_stock: nextQtyInStock,
+    ...(record.prev_batches !== undefined ? { batches: record.prev_batches } : {}),
+    ...(record.prev_last_baked_at !== undefined
+      ? { lastBakedAt: record.prev_last_baked_at }
+      : {}),
+    ...(record.prev_expired !== undefined ? { expired: record.prev_expired } : {}),
+    ...(record.prev_status !== undefined ? { status: record.prev_status } : {}),
+    ...(record.prev_expiry_date !== undefined
+      ? { expiryDate: record.prev_expiry_date }
+      : {}),
+  };
+}
+
+function applyUndoBakedRestoreLocal(
+  item: BakedProductItem,
+  record: UndoRecord,
+  nextQtyInStock: number
+) {
+  item.qty_in_stock = nextQtyInStock;
+  if (record.prev_batches !== undefined) {
+    item.batches = record.prev_batches;
+  }
+  if (record.prev_last_baked_at !== undefined) {
+    item.lastBakedAt = record.prev_last_baked_at || undefined;
+  }
+  if (record.prev_expired !== undefined) {
+    item.expired = record.prev_expired;
+  }
+  if (record.prev_status !== undefined) {
+    item.status = record.prev_status;
+  }
+  if (record.prev_expiry_date !== undefined) {
+    item.expiryDate = record.prev_expiry_date;
+  }
+}
+
 export async function undoLastAction() {
   return withLock(async () => {
     const fsDb = getFirestoreClient();
@@ -2811,7 +3247,13 @@ export async function undoLastAction() {
               }
               if (bakedRef && bakedSnap?.exists && record.qty) {
                 const i = bakedSnap.data() as BakedProductItem;
-                tx.update(bakedRef, { qty_in_stock: i.qty_in_stock + record.qty });
+                tx.update(
+                  bakedRef,
+                  buildUndoBakedRestoreFields(
+                    record,
+                    roundQty3(i.qty_in_stock + record.qty)
+                  )
+                );
               }
               break;
             }
@@ -2839,18 +3281,26 @@ export async function undoLastAction() {
             case "baked_batch_in": {
               if (bakedRef && bakedSnap?.exists && record.qty) {
                 const i = bakedSnap.data() as BakedProductItem;
-                tx.update(bakedRef, {
-                  qty_in_stock: Math.max(0, i.qty_in_stock - record.qty),
-                });
+                tx.update(
+                  bakedRef,
+                  buildUndoBakedRestoreFields(
+                    record,
+                    Math.max(0, roundQty3(i.qty_in_stock - record.qty))
+                  )
+                );
               }
               break;
             }
             case "counter_sale": {
               if (bakedRef && bakedSnap?.exists && record.qty) {
                 const i = bakedSnap.data() as BakedProductItem;
-                tx.update(bakedRef, {
-                  qty_in_stock: i.qty_in_stock + record.qty,
-                });
+                tx.update(
+                  bakedRef,
+                  buildUndoBakedRestoreFields(
+                    record,
+                    roundQty3(i.qty_in_stock + record.qty)
+                  )
+                );
               }
               break;
             }
@@ -2948,9 +3398,13 @@ export async function undoLastAction() {
                 if (record.baked_item_created_new && b.qty_in_stock <= record.qty) {
                   tx.delete(bakedRef);
                 } else {
-                  tx.update(bakedRef, {
-                    qty_in_stock: Math.max(0, roundQty3(b.qty_in_stock - record.qty)),
-                  });
+                  tx.update(
+                    bakedRef,
+                    buildUndoBakedRestoreFields(
+                      record,
+                      Math.max(0, roundQty3(b.qty_in_stock - record.qty))
+                    )
+                  );
                 }
               }
               for (let idx = 0; idx < productionRawDeltas.length; idx += 1) {
@@ -2969,9 +3423,13 @@ export async function undoLastAction() {
             case "day_end_closeout": {
               if (bakedRef && bakedSnap?.exists && record.qty) {
                 const b = bakedSnap.data() as BakedProductItem;
-                tx.update(bakedRef, {
-                  qty_in_stock: roundQty3(b.qty_in_stock + record.qty),
-                });
+                tx.update(
+                  bakedRef,
+                  buildUndoBakedRestoreFields(
+                    record,
+                    roundQty3(b.qty_in_stock + record.qty)
+                  )
+                );
               }
               if (record.wastage_id) {
                 tx.delete(
@@ -3111,7 +3569,11 @@ export async function undoLastAction() {
           }
           const item = db.baked_products.find((i) => i.item_id === record.item_id);
           if (item && record.qty) {
-            item.qty_in_stock += record.qty;
+            applyUndoBakedRestoreLocal(
+              item,
+              record,
+              roundQty3(item.qty_in_stock + record.qty)
+            );
           }
           break;
         }
@@ -3137,14 +3599,22 @@ export async function undoLastAction() {
         case "baked_batch_in": {
           const bakedItem = db.baked_products.find((i) => i.item_id === record.item_id);
           if (bakedItem && record.qty) {
-            bakedItem.qty_in_stock = Math.max(0, bakedItem.qty_in_stock - record.qty);
+            applyUndoBakedRestoreLocal(
+              bakedItem,
+              record,
+              Math.max(0, roundQty3(bakedItem.qty_in_stock - record.qty))
+            );
           }
           break;
         }
         case "counter_sale": {
           const bakedItem = db.baked_products.find((i) => i.item_id === record.item_id);
           if (bakedItem && record.qty) {
-            bakedItem.qty_in_stock += record.qty;
+            applyUndoBakedRestoreLocal(
+              bakedItem,
+              record,
+              roundQty3(bakedItem.qty_in_stock + record.qty)
+            );
           }
           break;
         }
@@ -3252,9 +3722,10 @@ export async function undoLastAction() {
               ) {
                 db.baked_products.splice(bakedIdx, 1);
               } else {
-                baked.qty_in_stock = Math.max(
-                  0,
-                  roundQty3(baked.qty_in_stock - record.qty)
+                applyUndoBakedRestoreLocal(
+                  baked,
+                  record,
+                  Math.max(0, roundQty3(baked.qty_in_stock - record.qty))
                 );
               }
             }
@@ -3277,7 +3748,11 @@ export async function undoLastAction() {
               (b) => b.item_id === record.item_id
             );
             if (baked) {
-              baked.qty_in_stock = roundQty3(baked.qty_in_stock + record.qty);
+              applyUndoBakedRestoreLocal(
+                baked,
+                record,
+                roundQty3(baked.qty_in_stock + record.qty)
+              );
             }
           }
           if (record.wastage_id) {
@@ -3461,11 +3936,18 @@ export interface MorningBriefingAggregatedItem {
   unitPrice: number;
   subtotalInr: number;
   currentStock: number;
+  sellableQuantity: number;
+  expiredQuantity: number;
+  totalPhysicalStock: number;
+  isReady: boolean;
   shortfall: number;
+  expiredWarning: string | null;
 }
 
 export async function getMorningBriefing() {
   const db = await getBakeryState();
+  const nowMs = Date.now();
+  const businessDateIst = getIstDateKey(new Date(nowMs));
   const pendingOrders = db.overnight_orders.filter(
     (o) => o.status === "pending_morning"
   );
@@ -3480,12 +3962,21 @@ export async function getMorningBriefing() {
       totalPieces += line.quantity;
       const baked = findByName(db.baked_products, line.itemName);
       const key = baked?.name ?? line.itemName;
-      const currentStock = baked?.qty_in_stock ?? 0;
+      const stock = baked ? computeBakedProductStock(baked, nowMs) : null;
+      const sellableQuantity = stock?.sellableQuantity ?? 0;
+      const expiredQuantity = stock?.expiredQuantity ?? 0;
+      const totalPhysicalStock = stock?.totalQuantity ?? 0;
+      const expiredWarning =
+        expiredQuantity > 0
+          ? `${expiredQuantity} expired units awaiting Day-End Wastage Closeout`
+          : null;
+
       const existing = itemTotals.get(key);
       if (existing) {
         existing.totalQuantity += line.quantity;
         existing.subtotalInr += Math.round(line.quantity * line.unitPrice);
-        existing.shortfall = Math.max(0, existing.totalQuantity - currentStock);
+        existing.shortfall = Math.max(0, existing.totalQuantity - sellableQuantity);
+        existing.isReady = sellableQuantity >= existing.totalQuantity && existing.totalQuantity > 0;
       } else {
         itemTotals.set(key, {
           itemName: key,
@@ -3493,18 +3984,35 @@ export async function getMorningBriefing() {
           unit: line.unit,
           unitPrice: line.unitPrice,
           subtotalInr: Math.round(line.quantity * line.unitPrice),
-          currentStock,
-          shortfall: Math.max(0, line.quantity - currentStock),
+          currentStock: sellableQuantity,
+          sellableQuantity,
+          expiredQuantity,
+          totalPhysicalStock,
+          isReady: sellableQuantity >= line.quantity && line.quantity > 0,
+          shortfall: Math.max(0, line.quantity - sellableQuantity),
+          expiredWarning,
         });
       }
     }
   }
 
+  const aggregatedItems = Array.from(itemTotals.values());
+  const expiredAlerts = aggregatedItems
+    .filter((i) => i.expiredQuantity > 0)
+    .map(
+      (i) =>
+        `${i.itemName}: ${i.sellableQuantity} sellable units (${i.expiredQuantity} expired units awaiting Day-End Wastage Closeout).`
+    );
+
   return {
+    businessDateIst,
     pendingOrderCount: pendingOrders.length,
     totalPieces,
     totalAmountInr,
-    aggregatedItems: Array.from(itemTotals.values()),
+    hasStockShortfall: aggregatedItems.some((i) => i.shortfall > 0),
+    hasExpiredConflict: expiredAlerts.length > 0,
+    expiredAlerts,
+    aggregatedItems,
     orders: pendingOrders,
     state: db,
   };
@@ -3513,7 +4021,8 @@ export async function getMorningBriefing() {
 export async function dispatchOvernightOrders() {
   return withLock(async () => {
     const fsDb = getFirestoreClient();
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     if (fsDb) {
       let dispatchedOrders: OvernightOrder[] = [];
@@ -3557,19 +4066,24 @@ export async function dispatchOvernightOrders() {
 
         for (const [itemId, needed] of qtyNeededByItemId.entries()) {
           const baked = bakedList.find((b) => b.item_id === itemId)!;
-          if (baked.qty_in_stock < needed) {
+          const stock = computeBakedProductStock(baked, nowMs);
+          if (stock.sellableQuantity < needed) {
             throw new Error(
-              `Insufficient baked stock for ${baked.name}: need ${needed} ${baked.unit}, only ${baked.qty_in_stock} ${baked.unit} in stock.`
+              stock.hasExpiredStock
+                ? `Blocked dispatch for ${baked.name}: ${stock.sellableQuantity} sellable units (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout; need ${needed} ${baked.unit}).`
+                : `Insufficient sellable baked stock for ${baked.name}: need ${needed} ${baked.unit}, only ${stock.sellableQuantity} sellable units in stock.`
             );
           }
         }
 
-        // Deduct baked product stock
+        // Deduct sellable baked product stock (excluding expired batches)
         for (const [itemId, needed] of qtyNeededByItemId.entries()) {
           const baked = bakedList.find((b) => b.item_id === itemId)!;
-          tx.update(fsDb.collection(COLLECTIONS.baked_products).doc(itemId), {
-            qty_in_stock: baked.qty_in_stock - needed,
-          });
+          const updatedBaked = deductSellableStockFromItem(baked, needed, nowMs);
+          tx.update(
+            fsDb.collection(COLLECTIONS.baked_products).doc(itemId),
+            buildBakedStockUpdatePayload(updatedBaked)
+          );
         }
 
         // Group retailer credit balance updates (existing or new retailer)
@@ -3725,16 +4239,19 @@ export async function dispatchOvernightOrders() {
 
     for (const [itemId, needed] of qtyNeededByItemId.entries()) {
       const baked = db.baked_products.find((b) => b.item_id === itemId)!;
-      if (baked.qty_in_stock < needed) {
+      const stock = computeBakedProductStock(baked, nowMs);
+      if (stock.sellableQuantity < needed) {
         throw new Error(
-          `Insufficient baked stock for ${baked.name}: need ${needed} ${baked.unit}, only ${baked.qty_in_stock} ${baked.unit} in stock.`
+          stock.hasExpiredStock
+            ? `Blocked dispatch for ${baked.name}: ${stock.sellableQuantity} sellable units (${stock.expiredQuantity} expired units awaiting Day-End Wastage Closeout; need ${needed} ${baked.unit}).`
+            : `Insufficient sellable baked stock for ${baked.name}: need ${needed} ${baked.unit}, only ${stock.sellableQuantity} sellable units in stock.`
         );
       }
     }
 
     for (const [itemId, needed] of qtyNeededByItemId.entries()) {
       const baked = db.baked_products.find((b) => b.item_id === itemId)!;
-      baked.qty_in_stock -= needed;
+      Object.assign(baked, deductSellableStockFromItem(baked, needed, nowMs));
     }
 
     const dispatchedOrders: OvernightOrder[] = [];
@@ -4792,24 +5309,19 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
 
         bomResult = calculateBatchIngredients(resolvedName, qty, rawList);
 
+        const prevBatches = matchedBaked ? cloneBatches(matchedBaked.batches) ?? [] : undefined;
+        const prevLastBakedAt = matchedBaked?.lastBakedAt ?? "";
+        const prevExpired = matchedBaked?.expired;
+        const prevStatus = matchedBaked?.status;
+        const prevExpiryDate = matchedBaked?.expiryDate;
+
         if (matchedBaked) {
-          targetBaked = {
-            ...matchedBaked,
-            qty_in_stock: roundQty3(matchedBaked.qty_in_stock + qty),
-            shelfLifeHours:
-              matchedBaked.shelfLifeHours ??
-              getDefaultShelfLifeHours(matchedBaked.name),
-            lastBakedAt: nowIso,
-          };
+          targetBaked = appendFreshBatchToItem(matchedBaked, qty, nowIso);
           tx.update(
             fsDb
               .collection(COLLECTIONS.baked_products)
               .doc(matchedBaked.item_id),
-            {
-              qty_in_stock: targetBaked.qty_in_stock,
-              shelfLifeHours: targetBaked.shelfLifeHours,
-              lastBakedAt: nowIso,
-            }
+            buildBakedStockUpdatePayload(targetBaked)
           );
         } else {
           bakedCreatedNew = true;
@@ -4817,6 +5329,10 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
             .replace(/\s+/g, "_")
             .slice(0, 24);
           const itemId = `baked_${slug || "item"}_${Date.now().toString(36)}`;
+          const shelfLife = getDefaultShelfLifeHours(resolvedName);
+          const expiresAtIso = new Date(
+            new Date(nowIso).getTime() + shelfLife * 3600000
+          ).toISOString();
           targetBaked = {
             item_id: itemId,
             name: resolvedName,
@@ -4824,8 +5340,23 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
             qty_in_stock: roundQty3(qty),
             selling_price_inr: recipe?.defaultSellingPriceInr ?? 20,
             batch_trigger_threshold: 20,
-            shelfLifeHours: getDefaultShelfLifeHours(resolvedName),
+            shelfLifeHours: shelfLife,
             lastBakedAt: nowIso,
+            expiryDate: getIstDateKey(expiresAtIso),
+            status: "fresh",
+            expired: false,
+            batches: [
+              {
+                batchId: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                quantity: roundQty3(qty),
+                bakedAt: nowIso,
+                expiresAt: expiresAtIso,
+                expiryDate: getIstDateKey(expiresAtIso),
+                shelfLifeHours: shelfLife,
+                status: "fresh",
+                expired: false,
+              },
+            ],
           };
           tx.set(
             fsDb.collection(COLLECTIONS.baked_products).doc(itemId),
@@ -4911,6 +5442,11 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
           qty,
           amount_inr: Math.round(bomResult.totalEstimatedCostInr),
           baked_item_created_new: bakedCreatedNew,
+          ...(prevBatches !== undefined ? { prev_batches: prevBatches } : {}),
+          ...(matchedBaked ? { prev_last_baked_at: prevLastBakedAt } : {}),
+          ...(prevExpired !== undefined ? { prev_expired: prevExpired } : {}),
+          ...(prevStatus !== undefined ? { prev_status: prevStatus } : {}),
+          ...(prevExpiryDate !== undefined ? { prev_expiry_date: prevExpiryDate } : {}),
           production_raw_deltas: rawDeltas,
           movement_ids: movementIds,
         };
@@ -4952,16 +5488,24 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
     );
 
     let bakedCreatedNew = false;
+    const prevBatches = targetBaked ? cloneBatches(targetBaked.batches) ?? [] : undefined;
+    const prevLastBakedAt = targetBaked?.lastBakedAt ?? "";
+    const prevExpired = targetBaked?.expired;
+    const prevStatus = targetBaked?.status;
+    const prevExpiryDate = targetBaked?.expiryDate;
+    const hadTargetBaked = Boolean(targetBaked);
+
     if (targetBaked) {
-      targetBaked.qty_in_stock = roundQty3(targetBaked.qty_in_stock + qty);
-      targetBaked.shelfLifeHours =
-        targetBaked.shelfLifeHours ?? getDefaultShelfLifeHours(targetBaked.name);
-      targetBaked.lastBakedAt = nowIso;
+      Object.assign(targetBaked, appendFreshBatchToItem(targetBaked, qty, nowIso));
     } else {
       bakedCreatedNew = true;
       const slug = normalizeText(resolvedName)
         .replace(/\s+/g, "_")
         .slice(0, 24);
+      const shelfLife = getDefaultShelfLifeHours(resolvedName);
+      const expiresAtIso = new Date(
+        new Date(nowIso).getTime() + shelfLife * 3600000
+      ).toISOString();
       targetBaked = {
         item_id: `baked_${slug || "item"}_${Date.now().toString(36)}`,
         name: resolvedName,
@@ -4969,8 +5513,23 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
         qty_in_stock: roundQty3(qty),
         selling_price_inr: recipe?.defaultSellingPriceInr ?? 20,
         batch_trigger_threshold: 20,
-        shelfLifeHours: getDefaultShelfLifeHours(resolvedName),
+        shelfLifeHours: shelfLife,
         lastBakedAt: nowIso,
+        expiryDate: getIstDateKey(expiresAtIso),
+        status: "fresh",
+        expired: false,
+        batches: [
+          {
+            batchId: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            quantity: roundQty3(qty),
+            bakedAt: nowIso,
+            expiresAt: expiresAtIso,
+            expiryDate: getIstDateKey(expiresAtIso),
+            shelfLifeHours: shelfLife,
+            status: "fresh",
+            expired: false,
+          },
+        ],
       };
       db.baked_products.push(targetBaked);
     }
@@ -5044,6 +5603,11 @@ export async function logProductionBatch(input: LogProductionBatchInput) {
       qty,
       amount_inr: Math.round(bomResult.totalEstimatedCostInr),
       baked_item_created_new: bakedCreatedNew,
+      ...(prevBatches !== undefined ? { prev_batches: prevBatches } : {}),
+      ...(hadTargetBaked ? { prev_last_baked_at: prevLastBakedAt } : {}),
+      ...(prevExpired !== undefined ? { prev_expired: prevExpired } : {}),
+      ...(prevStatus !== undefined ? { prev_status: prevStatus } : {}),
+      ...(prevExpiryDate !== undefined ? { prev_expiry_date: prevExpiryDate } : {}),
       production_raw_deltas: rawDeltas,
       movement_ids: movementIds,
     });
@@ -5127,14 +5691,17 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
 
         resolvedName = matchedBaked.name;
         resolvedUnit = matchedBaked.unit;
+        const txNowMs = Date.now();
         actualDeducted = Math.min(
           Math.max(0, roundQty3(matchedBaked.qty_in_stock)),
           qty
         );
-        newQtyInStock = Math.max(
-          0,
-          roundQty3(matchedBaked.qty_in_stock - actualDeducted)
+        const updatedCloseoutItem = deductCloseoutStockFromItem(
+          matchedBaked,
+          actualDeducted,
+          txNowMs
         );
+        newQtyInStock = updatedCloseoutItem.qty_in_stock;
 
         const defaultClearanceUnitPrice = Math.max(
           1,
@@ -5204,7 +5771,7 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
 
         tx.update(
           fsDb.collection(COLLECTIONS.baked_products).doc(matchedBaked.item_id),
-          { qty_in_stock: newQtyInStock }
+          buildBakedStockUpdatePayload(updatedCloseoutItem)
         );
         tx.set(
           fsDb.collection(COLLECTIONS.wastage_entries).doc(wastageEntry.id),
@@ -5246,6 +5813,15 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
             disposition === "clearance_discount"
               ? recoveredAmountInr
               : estimatedCostLossInr,
+          ...(matchedBaked.batches ? { prev_batches: cloneBatches(matchedBaked.batches) } : {}),
+          ...(matchedBaked.lastBakedAt !== undefined
+            ? { prev_last_baked_at: matchedBaked.lastBakedAt }
+            : {}),
+          ...(matchedBaked.expired !== undefined ? { prev_expired: matchedBaked.expired } : {}),
+          ...(matchedBaked.status !== undefined ? { prev_status: matchedBaked.status } : {}),
+          ...(matchedBaked.expiryDate !== undefined
+            ? { prev_expiry_date: matchedBaked.expiryDate }
+            : {}),
           movement_ids: [movement.id],
         };
         tx.set(fsDb.collection(COLLECTIONS.meta).doc(UNDO_META_DOC_ID), {
@@ -5273,13 +5849,20 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
       throw new Error(`Baked product "${rawItemName}" not found.`);
     }
 
+    const closeoutNowMs = Date.now();
+    const prevBatches = cloneBatches(matchedBaked.batches);
+    const prevLastBakedAt = matchedBaked.lastBakedAt;
+    const prevExpired = matchedBaked.expired;
+    const prevStatus = matchedBaked.status;
+    const prevExpiryDate = matchedBaked.expiryDate;
+
     const actualDeducted = Math.min(
       Math.max(0, roundQty3(matchedBaked.qty_in_stock)),
       qty
     );
-    matchedBaked.qty_in_stock = Math.max(
-      0,
-      roundQty3(matchedBaked.qty_in_stock - actualDeducted)
+    Object.assign(
+      matchedBaked,
+      deductCloseoutStockFromItem(matchedBaked, actualDeducted, closeoutNowMs)
     );
 
     const defaultClearanceUnitPrice = Math.max(
@@ -5384,6 +5967,11 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
         disposition === "clearance_discount"
           ? recoveredAmountInr
           : estimatedCostLossInr,
+      ...(prevBatches ? { prev_batches: prevBatches } : {}),
+      ...(prevLastBakedAt !== undefined ? { prev_last_baked_at: prevLastBakedAt } : {}),
+      ...(prevExpired !== undefined ? { prev_expired: prevExpired } : {}),
+      ...(prevStatus !== undefined ? { prev_status: prevStatus } : {}),
+      ...(prevExpiryDate !== undefined ? { prev_expiry_date: prevExpiryDate } : {}),
       movement_ids: [movement.id],
     });
 
@@ -5404,6 +5992,12 @@ export async function recordDayEndCloseout(input: RecordDayEndCloseoutInput) {
 export interface GenerateDeliveryChallanInput {
   partyName: string;
   challanNumber?: string;
+  items?: Array<{
+    itemName: string;
+    quantity: number;
+    unit?: string;
+    unitRateInr?: number;
+  }>;
 }
 
 export async function generateDeliveryChallan(
@@ -5418,14 +6012,48 @@ export async function generateDeliveryChallan(
   const retailer = findByName(state.retailers, query);
   const resolvedName = retailer?.name ?? query;
   const extracted = extractChallanItemsForParty(state, resolvedName);
+
+  const hasExplicitItems = Array.isArray(input.items) && input.items.length > 0;
+  const resolvedItems: DeliveryChallanLineInput[] = hasExplicitItems
+    ? input.items!
+        .filter((i) => i.itemName?.trim() && Number(i.quantity) > 0)
+        .map((line) => {
+          const matchedBaked = findByName(state.baked_products, line.itemName);
+          return {
+            itemName: matchedBaked?.name ?? line.itemName.trim(),
+            quantity: Number(line.quantity),
+            unit: line.unit?.trim() || matchedBaked?.unit || "pcs",
+            unitRateInr:
+              line.unitRateInr && line.unitRateInr > 0
+                ? line.unitRateInr
+                : matchedBaked?.selling_price_inr ?? 15,
+          };
+        })
+    : extracted.items;
+
+  const strictStockCheck =
+    hasExplicitItems || extracted.source !== "committed_sale";
+  const stockCheck = validateDeliveryChallanItems(
+    resolvedItems,
+    state.baked_products,
+    { strictStockCheck }
+  );
+
+  if (!stockCheck.valid) {
+    throw new Error(
+      stockCheck.blockingReason ||
+        "Blocked: Cannot create Delivery Challan / Invoice from expired stock."
+    );
+  }
+
   const challan = buildDeliveryChallanData({
     partyName: resolvedName,
     phone: retailer?.phone ?? "",
-    items: extracted.items,
-    dateIst: extracted.dateIst,
+    items: resolvedItems,
+    dateIst: hasExplicitItems ? getIstDateKey(new Date()) : extracted.dateIst,
     challanNumber: input.challanNumber,
     bakeryUpiId: state.bakeryUpiId ?? DEFAULT_BAKERY_UPI_ID,
-    paymentStatus: extracted.paymentStatus,
+    paymentStatus: hasExplicitItems ? "15-Day Credit" : extracted.paymentStatus,
   });
 
   return {

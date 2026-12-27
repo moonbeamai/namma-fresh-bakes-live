@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  computeBakedProductStock,
   estimateBatchUnitCost,
   getBakedFreshnessStatus,
   roundQty3,
@@ -66,13 +67,15 @@ export function DayEndCloseoutModal({
     [bakedProducts, selectedItem]
   );
 
-  const freshness = useMemo(
+  const stockBreakdown = useMemo(
     () =>
       matchedBaked
-        ? getBakedFreshnessStatus(matchedBaked, nowMs)
+        ? computeBakedProductStock(matchedBaked, nowMs)
         : null,
     [matchedBaked, nowMs]
   );
+
+  const freshness = stockBreakdown?.freshness ?? null;
 
   const qtyNum = Math.max(0, Number(quantityInput) || 0);
   const defaultClearancePrice = matchedBaked
@@ -151,11 +154,11 @@ export function DayEndCloseoutModal({
             <div className="min-w-0">
               <h2
                 id="day-end-closeout-title"
-                className="truncate text-sm font-semibold text-[#202124]"
+                className="text-base font-semibold text-[#202124]"
               >
                 Day-End Unsold Stock &amp; Wastage Closeout
               </h2>
-              <p className="truncate text-[11px] text-[#5F6368]">
+              <p className="text-sm text-[#5F6368]">
                 Write off expired trays or log evening clearance sales cleanly in Cloud Firestore
               </p>
             </div>
@@ -164,20 +167,20 @@ export function DayEndCloseoutModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full p-1.5 text-[#5F6368] hover:bg-[#E8EAED]/70 cursor-pointer"
+            className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full p-2 text-[#5F6368] hover:bg-[#E8EAED]/70 cursor-pointer"
             aria-label="Close Day-End Closeout modal"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
           {/* Baked Product Selector & Unsold Qty */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label
                 htmlFor="closeout-item-select"
-                className="block text-[11px] font-semibold uppercase tracking-wide text-[#5F6368] mb-1"
+                className="block text-sm font-semibold text-[#5F6368] mb-1.5"
               >
                 Unsold Baked Product
               </label>
@@ -185,7 +188,7 @@ export function DayEndCloseoutModal({
                 id="closeout-item-select"
                 value={selectedItem}
                 onChange={(e) => handleProductChange(e.target.value)}
-                className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-sm font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none"
               >
                 {bakedProducts.map((item) => (
                   <option key={item.item_id} value={item.name}>
@@ -193,27 +196,37 @@ export function DayEndCloseoutModal({
                   </option>
                 ))}
               </select>
-              {matchedBaked && (
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#5F6368]">
+              {matchedBaked && stockBreakdown && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-sm text-[#5F6368]">
                   <span>
-                    Unsold stock:{" "}
+                    Sellable:{" "}
                     <strong className="font-mono text-[#202124]">
-                      {matchedBaked.qty_in_stock} {matchedBaked.unit}
+                      {stockBreakdown.sellableQuantity} {matchedBaked.unit}
                     </strong>
+                    {stockBreakdown.expiredQuantity > 0 && (
+                      <>
+                        {" · "}
+                        <strong className="font-mono text-[#D93025]">
+                          {stockBreakdown.expiredQuantity} expired
+                        </strong>
+                      </>
+                    )}
                   </span>
                   {freshness && (
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        freshness.isExpired
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-semibold ${
+                        freshness.isExpired || stockBreakdown.hasExpiredStock
                           ? "bg-[#FCE8E6] text-[#D93025]"
                           : freshness.isExpiringSoon
                           ? "bg-[#FEF7E0] text-[#B06000]"
                           : "bg-[#F1F3F4] text-[#5F6368]"
                       }`}
                     >
-                      <Clock className="h-2.5 w-2.5" />
+                      <Clock className="h-3.5 w-3.5" />
                       {freshness.isExpired
                         ? "Expired"
+                        : stockBreakdown.hasExpiredStock
+                        ? `${stockBreakdown.expiredQuantity} expired`
                         : freshness.isExpiringSoon && freshness.remainingHours !== null
                         ? `Expiring (${freshness.remainingHours}h left)`
                         : `${freshness.shelfLifeHours}h shelf life`}
@@ -226,7 +239,7 @@ export function DayEndCloseoutModal({
             <div>
               <label
                 htmlFor="closeout-qty-input"
-                className="block text-[11px] font-semibold uppercase tracking-wide text-[#5F6368] mb-1"
+                className="block text-sm font-semibold text-[#5F6368] mb-1.5"
               >
                 Unsold Quantity ({matchedBaked?.unit ?? "pcs"})
               </label>
@@ -237,16 +250,16 @@ export function DayEndCloseoutModal({
                 step={1}
                 value={quantityInput}
                 onChange={(e) => setQuantityInput(e.target.value)}
-                className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 font-mono text-xs font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 font-mono text-sm font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                 placeholder="e.g. 12"
               />
-              <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-2">
                 {[5, 10, 12, 20].map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     onClick={() => setQuantityInput(String(preset))}
-                    className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold border cursor-pointer ${
+                    className={`min-h-10 rounded-full px-3 py-1 font-mono text-sm font-semibold border cursor-pointer ${
                       qtyNum === preset
                         ? "border-[#1A73E8] bg-[#E8F0FE] text-[#1A73E8]"
                         : "border-[#E8EAED] bg-[#F8F9FA] text-[#5F6368] hover:text-[#202124]"
@@ -255,11 +268,20 @@ export function DayEndCloseoutModal({
                     {preset}
                   </button>
                 ))}
+                {stockBreakdown && stockBreakdown.expiredQuantity > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setQuantityInput(String(stockBreakdown.expiredQuantity))}
+                    className="min-h-10 rounded-full border border-[#FAD2CF] bg-[#FCE8E6] px-3 py-1 font-mono text-sm font-semibold text-[#D93025] hover:bg-[#FAD2CF]/60 cursor-pointer"
+                  >
+                    Expired ({stockBreakdown.expiredQuantity})
+                  </button>
+                )}
                 {availableQty > 0 && (
                   <button
                     type="button"
                     onClick={() => setQuantityInput(String(availableQty))}
-                    className="rounded-full border border-[#E8EAED] bg-[#F8F9FA] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#5F6368] hover:text-[#202124] cursor-pointer"
+                    className="min-h-10 rounded-full border border-[#E8EAED] bg-[#F8F9FA] px-3 py-1 font-mono text-sm font-semibold text-[#5F6368] hover:text-[#202124] cursor-pointer"
                   >
                     All ({availableQty})
                   </button>
@@ -270,14 +292,14 @@ export function DayEndCloseoutModal({
 
           {/* Disposition Selector */}
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#5F6368] mb-1.5">
+            <div className="text-sm font-semibold text-[#5F6368] mb-2">
               Closeout Disposition
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => setDisposition("wastage_spoiled")}
-                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                className={`flex min-h-11 items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
                   disposition === "wastage_spoiled"
                     ? "border-[#D93025] bg-[#FCE8E6]/55 ring-1 ring-[#D93025]/25"
                     : "border-[#E8EAED] bg-[#FFFFFF] hover:bg-[#F8F9FA]"
@@ -291,10 +313,10 @@ export function DayEndCloseoutModal({
                   }`}
                 />
                 <div>
-                  <div className="text-xs font-semibold text-[#202124]">
+                  <div className="text-sm font-semibold text-[#202124]">
                     Log as Spoiled / Wastage
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[#5F6368]">
+                  <div className="mt-0.5 text-sm text-[#5F6368]">
                     Deducts stock at ₹0 recovery &amp; updates Daily Margin loss
                   </div>
                 </div>
@@ -303,7 +325,7 @@ export function DayEndCloseoutModal({
               <button
                 type="button"
                 onClick={() => setDisposition("clearance_discount")}
-                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                className={`flex min-h-11 items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
                   disposition === "clearance_discount"
                     ? "border-[#1E8E3E] bg-[#E6F4EA]/60 ring-1 ring-[#1E8E3E]/25"
                     : "border-[#E8EAED] bg-[#FFFFFF] hover:bg-[#F8F9FA]"
@@ -317,10 +339,10 @@ export function DayEndCloseoutModal({
                   }`}
                 />
                 <div>
-                  <div className="text-xs font-semibold text-[#202124]">
+                  <div className="text-sm font-semibold text-[#202124]">
                     Clearance Discount Sale
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[#5F6368]">
+                  <div className="mt-0.5 text-sm text-[#5F6368]">
                     Sells unsold batch at discount &amp; posts recovered cash to Khata
                   </div>
                 </div>
@@ -333,7 +355,7 @@ export function DayEndCloseoutModal({
             <div>
               <label
                 htmlFor="clearance-rate-input"
-                className="block text-[11px] font-semibold uppercase tracking-wide text-[#5F6368] mb-1"
+                className="block text-sm font-semibold text-[#5F6368] mb-1.5"
               >
                 Discounted Unit Rate (₹ / {matchedBaked?.unit ?? "pc"} — regular ₹
                 {matchedBaked?.selling_price_inr ?? 0})
@@ -349,7 +371,7 @@ export function DayEndCloseoutModal({
                     : String(defaultClearancePrice)
                 }
                 onChange={(e) => setCustomUnitPrice(e.target.value)}
-                className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 font-mono text-xs font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 font-mono text-sm font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
               />
             </div>
           )}
@@ -358,7 +380,7 @@ export function DayEndCloseoutModal({
           <div>
             <label
               htmlFor="closeout-notes-input"
-              className="block text-[11px] font-semibold uppercase tracking-wide text-[#5F6368] mb-1"
+              className="block text-sm font-semibold text-[#5F6368] mb-1.5"
             >
               Closeout Note (Optional)
             </label>
@@ -372,55 +394,55 @@ export function DayEndCloseoutModal({
                   ? "e.g. End of day expired evening puffs"
                   : "e.g. 50% evening counter clearance"
               }
-              className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+              className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
             />
           </div>
 
           {/* Live Impact Preview */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div className="rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-3">
-              <div className="text-[11px] font-medium text-[#5F6368]">
+              <div className="text-sm font-medium text-[#5F6368]">
                 Remaining Stock
               </div>
-              <div className="mt-1 font-mono text-sm font-semibold text-[#202124]">
+              <div className="mt-1 font-mono text-base font-semibold text-[#202124]">
                 {remainingAfter} {matchedBaked?.unit ?? "pcs"}
               </div>
             </div>
 
             <div className="rounded-xl border border-[#CEEAD6] bg-[#E6F4EA]/50 p-3">
-              <div className="flex items-center gap-1 text-[11px] font-medium text-[#1E8E3E]">
-                <IndianRupee className="h-3.5 w-3.5" />
+              <div className="flex items-center gap-1.5 text-sm font-medium text-[#1E8E3E]">
+                <IndianRupee className="h-4 w-4" />
                 Cash Recovered
               </div>
-              <div className="mt-1 font-mono text-sm font-semibold text-[#1E8E3E]">
+              <div className="mt-1 font-mono text-base font-semibold text-[#1E8E3E]">
                 +₹{recoveredAmountInr.toLocaleString("en-IN")}
               </div>
             </div>
 
             <div className="rounded-xl border border-[#FAD2CF] bg-[#FCE8E6]/50 p-3">
-              <div className="flex items-center gap-1 text-[11px] font-medium text-[#D93025]">
-                <AlertTriangle className="h-3.5 w-3.5" />
+              <div className="flex items-center gap-1.5 text-sm font-medium text-[#D93025]">
+                <AlertTriangle className="h-4 w-4" />
                 Net Cost Loss
               </div>
-              <div className="mt-1 font-mono text-sm font-semibold text-[#D93025]">
+              <div className="mt-1 font-mono text-base font-semibold text-[#D93025]">
                 -₹{estimatedLossInr.toLocaleString("en-IN")}
               </div>
             </div>
           </div>
 
           {/* Actions */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EAED]">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EAED]">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-sm font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={qtyNum <= 0 || isBusy || submitting}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-2xs disabled:opacity-50 cursor-pointer ${
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-sm font-semibold text-white shadow-2xs disabled:opacity-50 cursor-pointer ${
                 disposition === "clearance_discount"
                   ? "bg-[#1E8E3E] hover:bg-[#187733]"
                   : "bg-[#D93025] hover:bg-[#B3261E]"
@@ -428,12 +450,12 @@ export function DayEndCloseoutModal({
             >
               {submitting ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   Recording Closeout...
                 </>
               ) : (
                 <>
-                  <Moon className="h-3.5 w-3.5" />
+                  <Moon className="h-4 w-4" />
                   Confirm Closeout
                 </>
               )}

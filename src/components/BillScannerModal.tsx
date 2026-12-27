@@ -386,14 +386,14 @@ export function BillScannerModal({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-[#202124]">
+                <h3 className="text-base font-semibold text-[#202124]">
                   Multimodal Bill &amp; Slip Scanner
                 </h3>
-                <span className="rounded-full bg-[#F1F3F4] px-2 py-0.5 text-[10px] font-medium text-[#5F6368]">
+                <span className="rounded-full bg-[#F1F3F4] px-2.5 py-0.5 text-sm font-medium text-[#5F6368]">
                   Gemini Vision
                 </span>
               </div>
-              <p className="text-[11px] text-[#5F6368] truncate">
+              <p className="text-sm text-[#5F6368]">
                 Upload a supplier challan, utility bill, or expense slip for instant OCR review &amp; posting
               </p>
             </div>
@@ -403,14 +403,14 @@ export function BillScannerModal({
             type="button"
             onClick={onClose}
             aria-label="Close Bill Scanner"
-            className="rounded-full p-1.5 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-full p-2 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Scrollable Body (strictly zero horizontal overflow) */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
           {/* Hidden file inputs: Desktop upload + Mobile rear camera */}
           <input
             ref={fileInputRef}
@@ -467,21 +467,21 @@ export function BillScannerModal({
                         className="mx-auto max-h-64 w-full object-contain bg-[#F8F9FA]"
                       />
                       {isScanning && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#FFFFFF]/85 backdrop-blur-2xs">
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#FFFFFF]/85 backdrop-blur-2xs px-3">
                           <Loader2 className="h-6 w-6 animate-spin text-[#1A73E8]" />
-                          <span className="text-xs font-semibold text-[#1A73E8]">
+                          <span className="text-sm font-semibold text-[#1A73E8]">
                             Extracting line items with Gemini...
                           </span>
                         </div>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5F6368]">
-                      <span className="truncate max-w-[180px] font-medium text-[#202124]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#5F6368]">
+                      <span className="truncate min-w-0 flex-1 font-medium text-[#202124]">
                         {selectedFileName}
                       </span>
                       {scanLatencyMs && (
-                        <span className="font-mono text-[10px] text-[#1E8E3E]">
+                        <span className="font-mono text-sm text-[#1E8E3E]">
                           {scanLatencyMs} ms · {scanModel ?? "gemini"}
                         </span>
                       )}
@@ -492,18 +492,18 @@ export function BillScannerModal({
                         type="button"
                         disabled={isScanning || isBusy}
                         onClick={() => cameraInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#202124] hover:bg-[#F1F3F4] disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#202124] hover:bg-[#F1F3F4] disabled:opacity-50 cursor-pointer"
                       >
-                        <Camera className="h-3.5 w-3.5 text-[#1A73E8]" />
+                        <Camera className="h-4 w-4 text-[#1A73E8]" />
                         Retake Photo
                       </button>
                       <button
                         type="button"
                         disabled={isScanning || isBusy}
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#202124] hover:bg-[#F1F3F4] disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#202124] hover:bg-[#F1F3F4] disabled:opacity-50 cursor-pointer"
                       >
-                        <RefreshCw className="h-3.5 w-3.5 text-[#5F6368]" />
+                        <RefreshCw className="h-4 w-4 text-[#5F6368]" />
                         Choose Another
                       </button>
                     </div>
@@ -514,10 +514,10 @@ export function BillScannerModal({
                       <FileText className="h-6 w-6" />
                     </div>
                     <div>
-                      <p className="text-xs font-semibold text-[#202124]">
+                      <p className="text-sm font-semibold text-[#202124]">
                         Drop a supplier challan, BESCOM/BWSSB bill, or handwritten slip
                       </p>
-                      <p className="mt-1 text-[11px] text-[#5F6368]">
+                      <p className="mt-1 text-sm text-[#5F6368]">
                         Supports JPEG, PNG, or WebP · Multilingual OCR (English, Kannada, Hindi, Tamil, Telugu)
                       </p>
                     </div>
@@ -526,18 +526,18 @@ export function BillScannerModal({
                         type="button"
                         disabled={isScanning}
                         onClick={() => cameraInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#1765CC] disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2 text-sm font-semibold text-white shadow-2xs hover:bg-[#1765CC] disabled:opacity-50 cursor-pointer"
                       >
-                        <Camera className="h-3.5 w-3.5" />
+                        <Camera className="h-4 w-4" />
                         Take Photo (Camera)
                       </button>
                       <button
                         type="button"
                         disabled={isScanning}
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#1A73E8] hover:bg-[#E8F0FE]/60 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[#D2E3FC] bg-[#FFFFFF] px-4 py-2 text-sm font-semibold text-[#1A73E8] hover:bg-[#E8F0FE]/60 disabled:opacity-50 cursor-pointer"
                       >
-                        <Upload className="h-3.5 w-3.5" />
+                        <Upload className="h-4 w-4" />
                         Upload Image File
                       </button>
                     </div>
@@ -546,7 +546,7 @@ export function BillScannerModal({
               </div>
 
               {scanError && (
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#FAD2CF] bg-[#FCE8E6] px-3 py-2.5 text-xs text-[#D93025]">
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#FAD2CF] bg-[#FCE8E6] px-3.5 py-2.5 text-sm text-[#D93025]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{scanError}</span>
                 </div>
@@ -559,10 +559,10 @@ export function BillScannerModal({
                 {isScanning ? (
                   <div className="rounded-2xl border border-[#E8EAED] bg-[#F8F9FA] p-6 text-center">
                     <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#1A73E8]" />
-                    <p className="mt-2 text-xs font-semibold text-[#202124]">
+                    <p className="mt-2 text-sm font-semibold text-[#202124]">
                       Reading bill header, line items &amp; totals...
                     </p>
-                    <p className="mt-1 text-[11px] text-[#5F6368]">
+                    <p className="mt-1 text-sm text-[#5F6368]">
                       Nothing is written to Cloud Firestore until you review and approve below.
                     </p>
                   </div>
@@ -570,23 +570,23 @@ export function BillScannerModal({
                   <div className="rounded-2xl border border-[#D2E3FC] bg-[#FFFFFF] p-4 shadow-2xs space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8EAED] pb-2.5">
                       <div>
-                        <h4 className="text-xs font-semibold text-[#202124]">
+                        <h4 className="text-sm font-semibold text-[#202124]">
                           Extracted Bill Review Card
                         </h4>
-                        <p className="text-[11px] text-[#5F6368]">
+                        <p className="text-sm text-[#5F6368]">
                           Verify or edit extracted fields before posting to Firestore
                         </p>
                       </div>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F0FE] px-2.5 py-0.5 text-[10px] font-semibold text-[#1A73E8]">
-                        <ShieldCheck className="h-3 w-3" />
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F0FE] px-3 py-0.5 text-sm font-semibold text-[#1A73E8]">
+                        <ShieldCheck className="h-3.5 w-3.5" />
                         {role} Review
                       </span>
                     </div>
 
                     {/* Confidence Warning Notes */}
                     {confidenceNotes && (
-                      <div className="flex items-start gap-2 rounded-xl border border-[#FAD29C] bg-[#FEF7E0] px-3 py-2 text-[11px] text-[#8C5000]">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E37400]" />
+                      <div className="flex items-start gap-2 rounded-xl border border-[#FAD29C] bg-[#FEF7E0] px-3.5 py-2.5 text-sm text-[#8C5000]">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#E37400]" />
                         <div>
                           <span className="font-semibold">OCR Confidence Note: </span>
                           {confidenceNotes}
@@ -596,7 +596,7 @@ export function BillScannerModal({
 
                     {/* Destination Selector */}
                     <div>
-                      <label className="block text-[11px] font-semibold text-[#5F6368] mb-1">
+                      <label className="block text-sm font-semibold text-[#5F6368] mb-1.5">
                         Posting Destination
                       </label>
                       <select
@@ -606,7 +606,7 @@ export function BillScannerModal({
                             e.target.value as ScannedBillDocType
                           )
                         }
-                        className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                        className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-sm font-medium text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                       >
                         {DESTINATION_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -614,7 +614,7 @@ export function BillScannerModal({
                           </option>
                         ))}
                       </select>
-                      <p className="mt-1 text-[10px] text-[#5F6368]">
+                      <p className="mt-1.5 text-sm text-[#5F6368]">
                         {selectedDestinationMeta.description}
                       </p>
                     </div>
@@ -622,7 +622,7 @@ export function BillScannerModal({
                     {/* Party & Date */}
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <div>
-                        <label className="block text-[11px] font-medium text-[#5F6368] mb-1">
+                        <label className="block text-sm font-medium text-[#5F6368] mb-1">
                           Supplier / Biller / Payee
                         </label>
                         <input
@@ -631,7 +631,7 @@ export function BillScannerModal({
                           value={partyOrBillerName}
                           onChange={(e) => setPartyOrBillerName(e.target.value)}
                           placeholder="e.g. Sri Lakshmi Traders or BESCOM"
-                          className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                          className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                         />
                         <datalist id={partyListId}>
                           {knownParties.map((name) => (
@@ -641,7 +641,7 @@ export function BillScannerModal({
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-medium text-[#5F6368] mb-1">
+                        <label className="block text-sm font-medium text-[#5F6368] mb-1">
                           Bill / Due Date
                         </label>
                         <input
@@ -649,7 +649,7 @@ export function BillScannerModal({
                           value={billDate}
                           onChange={(e) => setBillDate(e.target.value)}
                           placeholder="YYYY-MM-DD"
-                          className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                          className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                         />
                       </div>
                     </div>
@@ -658,14 +658,14 @@ export function BillScannerModal({
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {documentType === "utility_bill" && (
                         <div>
-                          <label className="block text-[11px] font-medium text-[#5F6368] mb-1">
+                          <label className="block text-sm font-medium text-[#5F6368] mb-1">
                             Utility Bill Status
                           </label>
-                          <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-1">
+                          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-1">
                             <button
                               type="button"
                               onClick={() => setMarkAsPaid(false)}
-                              className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                              className={`min-h-10 rounded-lg px-2 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
                                 !markAsPaid
                                   ? "bg-[#FFFFFF] text-[#D93025] shadow-2xs ring-1 ring-[#FAD2CF]"
                                   : "text-[#5F6368]"
@@ -676,7 +676,7 @@ export function BillScannerModal({
                             <button
                               type="button"
                               onClick={() => setMarkAsPaid(true)}
-                              className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                              className={`min-h-10 rounded-lg px-2 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
                                 markAsPaid
                                   ? "bg-[#FFFFFF] text-[#1E8E3E] shadow-2xs ring-1 ring-[#CEEAD6]"
                                   : "text-[#5F6368]"
@@ -692,7 +692,7 @@ export function BillScannerModal({
                         documentType === "expense_slip" ||
                         (documentType === "utility_bill" && markAsPaid)) && (
                         <div>
-                          <label className="block text-[11px] font-medium text-[#5F6368] mb-1">
+                          <label className="block text-sm font-medium text-[#5F6368] mb-1">
                             Khata Payment Mode
                           </label>
                           <select
@@ -700,7 +700,7 @@ export function BillScannerModal({
                             onChange={(e) =>
                               setPaymentMode(e.target.value as KhataPaymentMode)
                             }
-                            className="w-full rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                            className="w-full min-h-11 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] px-3 py-2 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                           >
                             {documentType === "supplier_challan" && (
                               <option value="Credit">
@@ -716,16 +716,16 @@ export function BillScannerModal({
 
                     {/* Editable Line Items */}
                     <div>
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#5F6368]">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-[#5F6368]">
                           Extracted Line Items ({items.length})
                         </span>
                         <button
                           type="button"
                           onClick={handleAddRow}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#E8F0FE] px-2.5 py-1 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#D2E3FC] cursor-pointer"
+                          className="inline-flex min-h-10 items-center gap-1 rounded-full bg-[#E8F0FE] px-3.5 py-1.5 text-sm font-semibold text-[#1A73E8] hover:bg-[#D2E3FC] cursor-pointer"
                         >
-                          <Plus className="h-3 w-3" />
+                          <Plus className="h-4 w-4" />
                           Add Item
                         </button>
                       </div>
@@ -737,19 +737,19 @@ export function BillScannerModal({
                       </datalist>
 
                       {items.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-[#DADCE0] bg-[#F8F9FA] px-3 py-3 text-center text-[11px] text-[#5F6368]">
+                        <div className="rounded-xl border border-dashed border-[#DADCE0] bg-[#F8F9FA] px-3.5 py-3 text-center text-sm text-[#5F6368]">
                           No itemized lines detected — total amount will be posted using party/biller name.
                         </div>
                       ) : (
-                        <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                        <div className="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
                           {items.map((row) => (
                             <div
                               key={row.rowId}
-                              className="rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/70 p-2.5 space-y-2"
+                              className="rounded-xl border border-[#E8EAED] bg-[#F8F9FA]/70 p-3 space-y-2.5"
                             >
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-center">
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
                                 <div className="sm:col-span-6">
-                                  <label className="block text-[10px] text-[#5F6368]">
+                                  <label className="block text-sm text-[#5F6368]">
                                     Item / Description
                                   </label>
                                   <input
@@ -762,12 +762,12 @@ export function BillScannerModal({
                                       })
                                     }
                                     placeholder="Item name"
-                                    className="mt-0.5 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                                    className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                                   />
                                 </div>
 
                                 <div className="sm:col-span-5">
-                                  <label className="block text-[10px] text-[#5F6368]">
+                                  <label className="block text-sm text-[#5F6368]">
                                     Category
                                   </label>
                                   <select
@@ -778,7 +778,7 @@ export function BillScannerModal({
                                           .value as ScannedItemInventoryCategory,
                                       })
                                     }
-                                    className="mt-0.5 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2 py-1.5 text-[11px] text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                                    className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                                   >
                                     <option value="raw_material">
                                       Raw Material
@@ -792,21 +792,21 @@ export function BillScannerModal({
                                   </select>
                                 </div>
 
-                                <div className="sm:col-span-1 flex justify-end pt-3 sm:pt-4">
+                                <div className="sm:col-span-1 flex justify-end">
                                   <button
                                     type="button"
                                     onClick={() => handleRemoveRow(row.rowId)}
                                     aria-label="Remove item row"
-                                    className="rounded-lg p-1.5 text-[#5F6368] hover:bg-[#FCE8E6] hover:text-[#D93025] cursor-pointer"
+                                    className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg p-2 text-[#5F6368] hover:bg-[#FCE8E6] hover:text-[#D93025] cursor-pointer"
                                   >
-                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <Trash2 className="h-4 w-4" />
                                   </button>
                                 </div>
                               </div>
 
                               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                                 <div>
-                                  <label className="block text-[10px] text-[#5F6368]">
+                                  <label className="block text-sm text-[#5F6368]">
                                     Qty
                                   </label>
                                   <input
@@ -826,12 +826,12 @@ export function BillScannerModal({
                                         true
                                       )
                                     }
-                                    className="mt-0.5 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2 py-1 text-xs font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                                    className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-sm font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                                   />
                                 </div>
 
                                 <div>
-                                  <label className="block text-[10px] text-[#5F6368]">
+                                  <label className="block text-sm text-[#5F6368]">
                                     Unit
                                   </label>
                                   <input
@@ -843,12 +843,12 @@ export function BillScannerModal({
                                       })
                                     }
                                     placeholder="bag / tin / kg"
-                                    className="mt-0.5 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2 py-1 text-xs text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                                    className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-sm text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                                   />
                                 </div>
 
                                 <div>
-                                  <label className="block text-[10px] text-[#5F6368]">
+                                  <label className="block text-sm text-[#5F6368]">
                                     Rate (₹)
                                   </label>
                                   <input
@@ -868,12 +868,12 @@ export function BillScannerModal({
                                         true
                                       )
                                     }
-                                    className="mt-0.5 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2 py-1 text-xs font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                                    className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-sm font-mono text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                                   />
                                 </div>
 
                                 <div>
-                                  <label className="block text-[10px] text-[#5F6368]">
+                                  <label className="block text-sm text-[#5F6368]">
                                     Line Total (₹)
                                   </label>
                                   <input
@@ -889,7 +889,7 @@ export function BillScannerModal({
                                         ),
                                       })
                                     }
-                                    className="mt-0.5 w-full rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2 py-1 text-xs font-mono font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                                    className="mt-1 w-full min-h-10 rounded-lg border border-[#E8EAED] bg-[#FFFFFF] px-2.5 py-1.5 text-sm font-mono font-semibold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                                   />
                                 </div>
                               </div>
@@ -900,9 +900,9 @@ export function BillScannerModal({
                     </div>
 
                     {/* Grand Total */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] px-3 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8EAED] bg-[#F8F9FA] px-3.5 py-2.5">
                       <div>
-                        <div className="text-xs font-semibold text-[#202124]">
+                        <div className="text-sm font-semibold text-[#202124]">
                           Grand Total to Post (₹)
                         </div>
                         {itemsSum > 0 && itemsSum !== totalAmountInr && (
@@ -911,7 +911,7 @@ export function BillScannerModal({
                             onClick={() =>
                               setTotalAmountInr(Math.round(itemsSum))
                             }
-                            className="mt-0.5 text-[10px] font-medium text-[#1A73E8] hover:underline cursor-pointer"
+                            className="mt-0.5 inline-flex min-h-10 items-center text-sm font-medium text-[#1A73E8] hover:underline cursor-pointer"
                           >
                             Sync to items sum (₹
                             {Math.round(itemsSum).toLocaleString("en-IN")})
@@ -928,12 +928,12 @@ export function BillScannerModal({
                             Math.max(0, Number(e.target.value) || 0)
                           )
                         }
-                        className="w-32 rounded-xl border border-[#D2E3FC] bg-[#FFFFFF] px-3 py-1.5 text-right font-mono text-sm font-bold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
+                        className="w-36 min-h-11 rounded-xl border border-[#D2E3FC] bg-[#FFFFFF] px-3 py-2 text-right font-mono text-base font-bold text-[#202124] focus:border-[#1A73E8] focus:outline-none"
                       />
                     </div>
 
                     {commitError && (
-                      <div className="flex items-start gap-2 rounded-xl border border-[#FAD2CF] bg-[#FCE8E6] px-3 py-2 text-xs text-[#D93025]">
+                      <div className="flex items-start gap-2 rounded-xl border border-[#FAD2CF] bg-[#FCE8E6] px-3.5 py-2.5 text-sm text-[#D93025]">
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                         <span>{commitError}</span>
                       </div>
@@ -947,7 +947,7 @@ export function BillScannerModal({
 
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E8EAED] bg-[#F8F9FA] px-5 py-3.5">
-          <div className="text-[11px] text-[#5F6368]">
+          <div className="text-sm text-[#5F6368]">
             {hasExtracted ? (
               <span>
                 Posting is atomic in Cloud Firestore and supports{" "}
@@ -960,12 +960,12 @@ export function BillScannerModal({
             )}
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
               disabled={isScanning || isBusy}
               onClick={onClose}
-              className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-sm font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
             >
               Cancel
             </button>
@@ -974,12 +974,12 @@ export function BillScannerModal({
                 type="button"
                 disabled={isScanning || isBusy}
                 onClick={() => void handleSubmitApproval()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#187734] disabled:opacity-50 cursor-pointer"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[#1E8E3E] px-4 py-2 text-sm font-semibold text-white shadow-2xs hover:bg-[#187734] disabled:opacity-50 cursor-pointer"
               >
                 {isBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <CheckCircle2 className="h-4 w-4" />
                 )}
                 Approve &amp; Post to Firestore
               </button>

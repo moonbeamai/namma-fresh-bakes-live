@@ -1,7 +1,8 @@
 /**
- * AudioWorkletProcessor that captures microphone audio, applies an optional
- * 100Hz high-pass speech filter + soft noise gate (when RNNoise/Noise Filter
- * is active), resamples to 16kHz 16-bit mono PCM, and emits chunks + live RMS.
+ * AudioWorkletProcessor that captures microphone audio, applies a 100Hz
+ * high-pass filter, resamples to 16kHz 20ms frames (320 samples), applies an
+ * RMS energy gate (threshold 0.015) emitting zeroed silence buffers below
+ * close-range speech volume, and streams 16-bit mono PCM chunks.
  */
 class BakeryAudioCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -9,9 +10,10 @@ class BakeryAudioCaptureProcessor extends AudioWorkletProcessor {
     this.isStreaming = true;
     this.noiseFilterEnabled = true;
     this.targetSampleRate = 16000;
-    this.chunkSamples = 640; // 40ms @ 16kHz
-    this.buffer = new Int16Array(this.chunkSamples);
-    this.bufferOffset = 0;
+    this.chunkSamples = 320; // 20ms @ 16kHz
+    this.rmsGateThreshold = 0.015;
+    this.frameBuffer = new Float32Array(this.chunkSamples);
+    this.frameOffset = 0;
     this.resampleCarry = 0;
 
     // 1st-order high-pass filter state (~100Hz cutoff to trim bakery oven/fan hum)
@@ -26,8 +28,8 @@ class BakeryAudioCaptureProcessor extends AudioWorkletProcessor {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "setStreaming") {
         this.isStreaming = Boolean(msg.streaming);
-        if (!this.isStreaming && this.bufferOffset > 0) {
-          this.flushChunk(0);
+        if (!this.isStreaming && this.frameOffset > 0) {
+          this.flushChunk(true);
         }
       } else if (msg.type === "setNoiseFilter") {
         this.noiseFilterEnabled = Boolean(msg.enabled);
@@ -35,12 +37,28 @@ class BakeryAudioCaptureProcessor extends AudioWorkletProcessor {
     };
   }
 
-  flushChunk(rms) {
-    if (this.bufferOffset <= 0) return;
-    const out = this.buffer.slice(0, this.bufferOffset);
-    this.bufferOffset = 0;
+  flushChunk(forceZero = false) {
+    if (this.frameOffset <= 0) return;
+
+    let sumSq = 0;
+    for (let i = 0; i < this.frameOffset; i++) {
+      const s = this.frameBuffer[i];
+      sumSq += s * s;
+    }
+    const frameRms = Math.sqrt(sumSq / this.frameOffset);
+    const isGated = forceZero || frameRms < this.rmsGateThreshold;
+
+    const out = new Int16Array(this.chunkSamples);
+    if (!isGated) {
+      for (let i = 0; i < this.frameOffset; i++) {
+        const clamped = Math.max(-1, Math.min(1, this.frameBuffer[i]));
+        out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+      }
+    }
+
+    this.frameOffset = 0;
     this.port.postMessage(
-      { type: "audio", pcm16: out.buffer, level: rms },
+      { type: "audio", pcm16: out.buffer, level: frameRms, gated: isGated },
       [out.buffer]
     );
   }
@@ -67,16 +85,12 @@ class BakeryAudioCaptureProcessor extends AudioWorkletProcessor {
       sumSq += s * s;
     }
 
-    const rms = Math.sqrt(sumSq / channel.length);
+    const quantumRms = Math.sqrt(sumSq / channel.length);
 
     if (!this.isStreaming) {
-      this.port.postMessage({ type: "level", level: rms });
+      this.port.postMessage({ type: "level", level: quantumRms });
       return true;
     }
-
-    // Soft noise gate when kitchen noise filter is ON
-    const gatedGain =
-      this.noiseFilterEnabled && rms < 0.0045 ? 0.15 : 1.0;
 
     const ratio = sampleRate / this.targetSampleRate;
     let idx = this.resampleCarry;
@@ -85,14 +99,11 @@ class BakeryAudioCaptureProcessor extends AudioWorkletProcessor {
       const i0 = Math.floor(idx);
       const i1 = Math.min(i0 + 1, filtered.length - 1);
       const frac = idx - i0;
-      const sample =
-        (filtered[i0] * (1 - frac) + filtered[i1] * frac) * gatedGain;
-      const clamped = Math.max(-1, Math.min(1, sample));
-      this.buffer[this.bufferOffset++] =
-        clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+      const sample = filtered[i0] * (1 - frac) + filtered[i1] * frac;
+      this.frameBuffer[this.frameOffset++] = sample;
 
-      if (this.bufferOffset >= this.chunkSamples) {
-        this.flushChunk(rms);
+      if (this.frameOffset >= this.chunkSamples) {
+        this.flushChunk(false);
       }
 
       idx += ratio;

@@ -40,6 +40,47 @@ export function getIstDateKey(input: string | Date = new Date()): string {
   }).format(date);
 }
 
+export function formatIstHeaderClock(input: string | Date = new Date()): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return "";
+  const datePart = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+  const timePart = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  })
+    .format(date)
+    .replace(/\b(am|pm)\b/gi, (match) => match.toUpperCase());
+  return `IST · ${datePart}, ${timePart}`;
+}
+
+export function formatIstBusinessDate(input: string | Date = new Date()): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).formatToParts(date);
+  const map = new Map(parts.map((p) => [p.type, p.value]));
+  const weekday = map.get("weekday") ?? "";
+  const day = map.get("day") ?? "";
+  const month = map.get("month") ?? "";
+  const year = map.get("year") ?? "";
+  if (!day || !month || !year) {
+    return getIstDateKey(date);
+  }
+  return weekday ? `${weekday}, ${day} ${month} ${year}` : `${day} ${month} ${year}`;
+}
+
 export function computeDailyProfitAndCashflowPulse(
   state: BakeryDatabase,
   referenceDate: Date = new Date()

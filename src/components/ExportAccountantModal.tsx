@@ -111,14 +111,14 @@ export function ExportAccountantModal({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-[#202124]">
+                <h3 className="text-base font-semibold text-[#202124]">
                   One-Click GST &amp; Accountant CSV Export
                 </h3>
-                <span className="rounded-full bg-[#E6F4EA] px-2.5 py-0.5 text-[10px] font-semibold text-[#1E8E3E]">
+                <span className="rounded-full bg-[#E6F4EA] px-2.5 py-0.5 text-sm font-semibold text-[#1E8E3E]">
                   Excel UTF-8 BOM · RFC-4180
                 </span>
               </div>
-              <p className="text-[11px] text-[#5F6368] truncate">
+              <p className="text-sm text-[#5F6368]">
                 IST Date: {summary.asOfDateIst} · HSN 1905 GST 2.0 split &amp; closing valuation
               </p>
             </div>
@@ -128,70 +128,70 @@ export function ExportAccountantModal({
             type="button"
             onClick={onClose}
             aria-label="Close Accountant Export Modal"
-            className="rounded-full p-1.5 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-full p-2 text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer shrink-0"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-4">
           {/* Live Summary Counts */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-[#E8EAED] bg-[#F8F9FA] p-3">
-              <div className="text-[10px] font-medium text-[#5F6368]">
+              <div className="text-sm font-medium text-[#5F6368]">
                 Khata Entries
               </div>
-              <div className="mt-0.5 font-mono text-base font-bold text-[#202124]">
+              <div className="mt-0.5 font-mono text-lg font-bold text-[#202124]">
                 {summary.totalKhataEntries}
               </div>
-              <div className="mt-0.5 text-[10px] text-[#5F6368]">
+              <div className="mt-0.5 text-sm text-[#5F6368]">
                 {summary.committedEntryCount} committed
               </div>
             </div>
 
             <div className="rounded-xl border border-[#D2E3FC] bg-[#E8F0FE]/55 p-3">
-              <div className="text-[10px] font-medium text-[#1A73E8]">
+              <div className="text-sm font-medium text-[#1A73E8]">
                 Taxable Sales (5%)
               </div>
-              <div className="mt-0.5 font-mono text-base font-bold text-[#202124]">
+              <div className="mt-0.5 font-mono text-lg font-bold text-[#202124]">
                 ₹{summary.taxableOutwardSalesInr.toLocaleString("en-IN")}
               </div>
-              <div className="mt-0.5 text-[10px] text-[#5F6368]">
+              <div className="mt-0.5 text-sm text-[#5F6368]">
                 0% Exempt: ₹{summary.exemptOutwardSalesInr.toLocaleString("en-IN")}
               </div>
             </div>
 
             <div className="rounded-xl border border-[#CEEAD6] bg-[#E6F4EA]/55 p-3">
-              <div className="text-[10px] font-medium text-[#1E8E3E]">
+              <div className="text-sm font-medium text-[#1E8E3E]">
                 CGST + SGST (2.5%+2.5%)
               </div>
-              <div className="mt-0.5 font-mono text-base font-bold text-[#1E8E3E]">
+              <div className="mt-0.5 font-mono text-lg font-bold text-[#1E8E3E]">
                 ₹{summary.totalGstTaxInr.toLocaleString("en-IN")}
               </div>
-              <div className="mt-0.5 text-[10px] text-[#5F6368]">
+              <div className="mt-0.5 text-sm text-[#5F6368]">
                 ₹{summary.totalCgstInr.toLocaleString("en-IN")} + ₹
                 {summary.totalSgstInr.toLocaleString("en-IN")}
               </div>
             </div>
 
             <div className="rounded-xl border border-[#FAD29C] bg-[#FEF7E0]/55 p-3">
-              <div className="text-[10px] font-medium text-[#B06000]">
+              <div className="text-sm font-medium text-[#B06000]">
                 Closing Stock Value
               </div>
-              <div className="mt-0.5 font-mono text-base font-bold text-[#202124]">
+              <div className="mt-0.5 font-mono text-lg font-bold text-[#202124]">
                 ₹{summary.closingInventoryValuationInr.toLocaleString("en-IN")}
               </div>
-              <div className="mt-0.5 text-[10px] text-[#5F6368]">
+              <div className="mt-0.5 text-sm text-[#5F6368]">
                 {summary.rawMaterialCount} raw · {summary.bakedProductCount} baked
               </div>
             </div>
           </div>
 
           {downloadedNotice && (
-            <div className="flex items-center gap-2 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-3.5 py-2 text-xs font-medium text-[#1E8E3E]">
+            <div className="flex items-center gap-2 rounded-xl border border-[#CEEAD6] bg-[#E6F4EA] px-3.5 py-2.5 text-sm font-medium text-[#1E8E3E]">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span className="truncate">{downloadedNotice}</span>
+              <span className="min-w-0 break-words">{downloadedNotice}</span>
             </div>
           )}
 
@@ -207,22 +207,22 @@ export function ExportAccountantModal({
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E8EAED] bg-[#FFFFFF] p-3.5"
                 >
                   <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F8F9FA] text-[#1A73E8] border border-[#E8EAED]">
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#F8F9FA] text-[#1A73E8] border border-[#E8EAED]">
                       <Icon className="h-4 w-4" />
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-[#202124]">
+                        <span className="text-sm font-semibold text-[#202124]">
                           {file.title}
                         </span>
-                        <span className="rounded-full bg-[#F1F3F4] px-2 py-0.5 font-mono text-[10px] text-[#5F6368]">
+                        <span className="rounded-full bg-[#F1F3F4] px-2.5 py-0.5 font-mono text-sm text-[#5F6368]">
                           {file.rowCount} rows
                         </span>
                       </div>
-                      <p className="mt-0.5 text-[11px] text-[#5F6368]">
+                      <p className="mt-0.5 text-sm text-[#5F6368]">
                         {file.subtitle}
                       </p>
-                      <p className="mt-0.5 font-mono text-[10px] text-[#5F6368] truncate">
+                      <p className="mt-0.5 font-mono text-sm text-[#5F6368] break-all">
                         {file.filename}
                       </p>
                     </div>
@@ -231,7 +231,7 @@ export function ExportAccountantModal({
                   <button
                     type="button"
                     onClick={() => handleDownloadSingle(file)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                    className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-4 py-2 text-sm font-semibold transition-colors cursor-pointer shrink-0 ${
                       isJustDownloaded
                         ? "border-[#CEEAD6] bg-[#E6F4EA] text-[#1E8E3E]"
                         : "border-[#D2E3FC] bg-[#E8F0FE] text-[#1A73E8] hover:bg-[#D2E3FC]/70"
@@ -239,12 +239,12 @@ export function ExportAccountantModal({
                   >
                     {isJustDownloaded ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <CheckCircle2 className="h-4 w-4" />
                         Downloaded
                       </>
                     ) : (
                       <>
-                        <Download className="h-3.5 w-3.5" />
+                        <Download className="h-4 w-4" />
                         Download CSV
                       </>
                     )}
@@ -257,7 +257,7 @@ export function ExportAccountantModal({
 
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E8EAED] bg-[#F8F9FA] px-5 py-3.5">
-          <span className="text-[11px] text-[#5F6368]">
+          <span className="text-sm text-[#5F6368]">
             Opens cleanly in Excel &amp; Tally/CA tools with ₹ and Kannada/Hindi UTF-8 BOM.
           </span>
 
@@ -265,7 +265,7 @@ export function ExportAccountantModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
+              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E8EAED] bg-[#FFFFFF] px-4 py-2 text-sm font-medium text-[#5F6368] hover:bg-[#F1F3F4] cursor-pointer"
             >
               Close
             </button>
@@ -273,9 +273,9 @@ export function ExportAccountantModal({
             <button
               type="button"
               onClick={handleDownloadAll}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-[#1765CC] cursor-pointer"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[#1A73E8] px-4 py-2 text-sm font-semibold text-white shadow-2xs hover:bg-[#1765CC] cursor-pointer"
             >
-              <FolderDown className="h-3.5 w-3.5" />
+              <FolderDown className="h-4 w-4" />
               Download All {csvFiles.length} Accountant CSVs
             </button>
           </div>

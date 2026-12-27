@@ -33,6 +33,7 @@ import {
   parseKhataEntryToChallanItems,
   parseOvernightOrderToChallanItems,
 } from "@/lib/deliveryChallan";
+import { validateDeliveryChallanItems } from "@/lib/bakeryRecipes";
 import { getIstDateKey } from "@/lib/dailyPulse";
 import {
   GUIDED_DEMO_STEPS,
@@ -227,6 +228,13 @@ export function BakeryDashboard() {
     };
   }, []);
 
+  useEffect(() => {
+    const id = setInterval(() => {
+      setSyncedNowMs(Date.now());
+    }, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   // Build singleton LiveVoiceClient lazily and clean up on unmount
   useEffect(() => {
     const client = new LiveVoiceClient({
@@ -322,6 +330,8 @@ export function BakeryDashboard() {
                 name?: string;
                 category?: string;
                 qty_in_stock?: number;
+                sellableQuantity?: number;
+                expiredQuantity?: number;
                 unit?: string;
               }[])
             : [];
@@ -334,12 +344,16 @@ export function BakeryDashboard() {
             items.length > 0
               ? items
                   .slice(0, 4)
-                  .map(
-                    (i) =>
-                      `${String(i.name ?? "")}: ${String(
-                        i.qty_in_stock ?? 0
-                      )} ${String(i.unit ?? "")}`
-                  )
+                  .map((i) => {
+                    const sellable = Number(
+                      i.sellableQuantity ?? i.qty_in_stock ?? 0
+                    );
+                    const expired = Number(i.expiredQuantity ?? 0);
+                    const unit = String(i.unit ?? "");
+                    return expired > 0
+                      ? `${String(i.name ?? "")}: ${sellable} sellable ${unit} (${expired} expired awaiting closeout)`
+                      : `${String(i.name ?? "")}: ${sellable} ${unit}`;
+                  })
                   .join(" · ") + (items.length > 4 ? ` (+${items.length - 4} more)` : "")
               : `No inventory item matched "${query}".`;
           setActiveTab("inventory");
@@ -443,12 +457,15 @@ export function BakeryDashboard() {
           const count = Number(result.pendingOrderCount ?? 0);
           const pieces = Number(result.totalPieces ?? 0);
           const totalInr = Number(result.totalAmountInr ?? 0);
+          const expiredAlerts = Array.isArray(result.expiredAlerts)
+            ? (result.expiredAlerts as string[])
+            : [];
           title = `Morning Briefing (${count} ${count === 1 ? "order" : "orders"})`;
           summary =
             count > 0
               ? `${pieces} pcs total across ${count} pending orders (₹${totalInr.toLocaleString(
                   "en-IN"
-                )}).`
+                )}).${expiredAlerts.length > 0 ? ` ${expiredAlerts.join(" ")}` : ""}`
               : "No pending overnight orders in queue.";
         } else if (toolName === "dispatchOvernightOrders" && res.ok) {
           const count = Number(result.dispatchedCount ?? 0);
@@ -700,32 +717,6 @@ export function BakeryDashboard() {
           }
           setActiveTab("inventory");
           setInventorySubTab("baked");
-        } else if (toolName === "generateDeliveryChallan" && res.ok) {
-          const challan = result.challan as DeliveryChallanData | undefined;
-          if (challan) {
-            title = `Delivery Challan Ready · ${challan.partyName}`;
-            summary = `${challan.challanNumber} for ₹${challan.grandTotalInr.toLocaleString(
-              "en-IN"
-            )} (CGST ₹${challan.cgstTotalInr.toFixed(
-              2
-            )} + SGST ₹${challan.sgstTotalInr.toFixed(2)}) opened on screen.`;
-            setActiveTab("retailers");
-            setChallanTarget({
-              partyName: challan.partyName,
-              phone: challan.phone,
-              dateIst: challan.dateIst,
-              paymentStatus: challan.paymentStatus,
-              challanNumber: challan.challanNumber,
-              items: challan.items.map((i) => ({
-                itemName: i.itemName,
-                quantity: i.quantity,
-                unit: i.unit,
-                unitRateInr: i.unitRateInr,
-              })),
-              notes: challan.notes,
-              openedAt: Date.now(),
-            });
-          }
         }
 
         upsertFeedItem({
@@ -834,8 +825,11 @@ export function BakeryDashboard() {
   };
 
   const handleTriggerBargeIn = () => {
-    voiceClientRef.current?.stopPlayback();
-    flashBargeIn();
+    if (voiceClientRef.current) {
+      voiceClientRef.current.manualInterrupt();
+    } else {
+      flashBargeIn();
+    }
   };
 
   const callTool = useCallback(
@@ -1842,12 +1836,16 @@ export function BakeryDashboard() {
           const summary =
             items.length > 0
               ? items
-                  .map(
-                    (i) =>
-                      `${String(i.name ?? "")}: ${String(
-                        i.qty_in_stock ?? 0
-                      )} ${String(i.unit ?? "")}`
-                  )
+                  .map((i) => {
+                    const sellable = Number(
+                      i.sellableQuantity ?? i.qty_in_stock ?? 0
+                    );
+                    const expired = Number(i.expiredQuantity ?? 0);
+                    const unit = String(i.unit ?? "");
+                    return expired > 0
+                      ? `${String(i.name ?? "")}: ${sellable} sellable ${unit} (${expired} expired awaiting closeout)`
+                      : `${String(i.name ?? "")}: ${sellable} ${unit}`;
+                  })
                   .join(" · ")
               : "No matching inventory items.";
           setActiveTab("inventory");
@@ -2159,23 +2157,58 @@ export function BakeryDashboard() {
 
   const handleOpenChallanForRetailer = (retailer: Retailer) => {
     if (!db) return;
+    const now = syncedNowMs || Date.now();
     const extracted = extractChallanItemsForParty(db, retailer.name);
+    const validation = validateDeliveryChallanItems(
+      extracted.items,
+      db.baked_products,
+      {
+        nowMs: now,
+        strictStockCheck: extracted.source !== "committed_sale",
+      }
+    );
+    if (!validation.valid && validation.blockingReason) {
+      upsertFeedItem({
+        id: makeFeedId(),
+        tool: "generateDeliveryChallan",
+        title: `Challan Blocked · ${retailer.name}`,
+        summary: validation.blockingReason,
+        status: "blocked",
+        timestamp: formatTimeNow(),
+      });
+    }
     setChallanTarget({
       partyName: retailer.name,
       phone: retailer.phone ?? "",
       dateIst: extracted.dateIst,
       paymentStatus: extracted.paymentStatus,
       items: extracted.items,
+      fromCommittedSale: extracted.source === "committed_sale",
       openedAt: Date.now(),
     });
   };
 
   const handleOpenChallanForKhataEntry = (entry: KhataEntry) => {
     if (!db) return;
+    const now = syncedNowMs || Date.now();
     const matchedRetailer = db.retailers.find(
       (r) => r.name.toLowerCase() === entry.party_name.toLowerCase()
     );
     const items = parseKhataEntryToChallanItems(entry, db.baked_products);
+    const validation = validateDeliveryChallanItems(items, db.baked_products, {
+      nowMs: now,
+      strictStockCheck: false,
+    });
+    if (!validation.valid && validation.blockingReason) {
+      upsertFeedItem({
+        id: makeFeedId(),
+        tool: "generateDeliveryChallan",
+        title: `Challan Blocked · ${matchedRetailer?.name ?? entry.party_name}`,
+        summary: validation.blockingReason,
+        status: "blocked",
+        timestamp: formatTimeNow(),
+      });
+    }
     setChallanTarget({
       partyName: matchedRetailer?.name ?? entry.party_name,
       phone: matchedRetailer?.phone ?? "",
@@ -2187,14 +2220,33 @@ export function BakeryDashboard() {
           : "Paid",
       items,
       notes: entry.description,
+      fromCommittedSale: true,
       openedAt: Date.now(),
     });
   };
 
   const handleOpenChallanForOrder = (order: OvernightOrder) => {
+    const now = syncedNowMs || Date.now();
     const matchedRetailer = db?.retailers.find(
       (r) => r.name.toLowerCase() === order.retailerName.toLowerCase()
     );
+    const items = parseOvernightOrderToChallanItems(order);
+    const validation = validateDeliveryChallanItems(
+      items,
+      db?.baked_products ?? [],
+      { nowMs: now, strictStockCheck: order.status === "pending_morning" }
+    );
+    if (!validation.valid && validation.blockingReason) {
+      upsertFeedItem({
+        id: makeFeedId(),
+        tool: "generateDeliveryChallan",
+        title: `Challan Blocked · ${matchedRetailer?.name ?? order.retailerName}`,
+        summary: validation.blockingReason,
+        status: "blocked",
+        timestamp: formatTimeNow(),
+      });
+      return;
+    }
     setChallanTarget({
       partyName: matchedRetailer?.name ?? order.retailerName,
       phone: matchedRetailer?.phone ?? "",
@@ -2203,8 +2255,9 @@ export function BakeryDashboard() {
         order.status === "pending_morning"
           ? "Pending Collection"
           : "15-Day Credit",
-      items: parseOvernightOrderToChallanItems(order),
+      items,
       notes: `Overnight ${order.source} order (${order.language})`,
+      fromCommittedSale: order.status !== "pending_morning",
       openedAt: Date.now(),
     });
   };
@@ -2217,7 +2270,7 @@ export function BakeryDashboard() {
     (db?.khata_entries.some((e) => e.status === "committed") ?? false);
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] pb-16">
+    <div className="min-h-screen bg-[#F8F9FA] pb-24 sm:pb-20 overflow-x-hidden">
       <TopHeader
         role={role}
         onRoleChange={setRole}
@@ -2243,6 +2296,7 @@ export function BakeryDashboard() {
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
         <OvernightOrdersBar
           db={db}
+          nowMs={syncedNowMs}
           role={role}
           isBusy={isBusy}
           briefingOpen={morningBriefingOpen}
@@ -2406,6 +2460,7 @@ export function BakeryDashboard() {
           key={`${challanTarget.partyName}_${challanTarget.openedAt}`}
           target={challanTarget}
           db={db}
+          nowMs={syncedNowMs}
           onClose={() => setChallanTarget(null)}
         />
       )}
